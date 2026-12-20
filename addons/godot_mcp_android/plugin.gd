@@ -51,7 +51,10 @@ func _on_settings_changed(_host: String, _http_port: int, _ws_port: int) -> void
 
 
 func _on_focus_restored() -> void:
-	_restart_servers()
+	var http_ok := _http_server != null and _http_server.is_listening()
+	var ws_ok := _websocket_server != null and _websocket_server.is_listening()
+	if not http_ok or not ws_ok:
+		_restart_servers()
 
 
 func _restart_servers() -> void:

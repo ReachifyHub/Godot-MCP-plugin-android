@@ -7,6 +7,8 @@ const MCPAndroidDebuggerRef := preload("../runtime/mcp_android_debugger.gd")
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
+const WS_BUFFER_BYTES := 4 * 1024 * 1024
+const WS_MAX_QUEUED_PACKETS := 4096
 
 var bind_host := "127.0.0.1"
 var port := 8766
@@ -29,6 +31,10 @@ func _init(
 func start() -> Error:
 	_apply_settings()
 	return _server.listen(port, bind_host)
+
+
+func is_listening() -> bool:
+	return _server.is_listening()
 
 
 func configure(host: String, p_port: int) -> void:
@@ -60,6 +66,9 @@ func poll() -> void:
 		stream.set_no_delay(true)
 
 		var websocket := WebSocketPeer.new()
+		websocket.inbound_buffer_size = WS_BUFFER_BYTES
+		websocket.outbound_buffer_size = WS_BUFFER_BYTES
+		websocket.max_queued_packets = WS_MAX_QUEUED_PACKETS
 		var error := websocket.accept_stream(stream)
 		if error != OK:
 			stream.disconnect_from_host()
@@ -83,7 +92,9 @@ func poll() -> void:
 			var packet := websocket.get_packet()
 			var request_text := packet.get_string_from_utf8()
 			var response := _handle_message(request_text)
-			websocket.send_text(JSON.stringify(response))
+			var send_err := websocket.send_text(JSON.stringify(response))
+			if send_err != OK:
+				push_warning("Godot MCP Android WebSocket send_text failed: %s" % error_string(send_err))
 
 
 func _handle_message(request_text: String) -> Dictionary:
