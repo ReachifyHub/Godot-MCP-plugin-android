@@ -19,6 +19,7 @@ This plugin runs natively inside the **Godot 4.8.0 Android editor** (and desktop
                └── ui/
    ```
    > If you are updating from `v0.3.2`, replace the folder contents with the updated `addons/godot_mcp_android/`. Do **not** keep duplicate copies of the plugin inside the same project.
+   > Internal `preload()` paths are now relative (so the plugin loads even under a custom folder name like `addons/Godot-MCP-plugin/`), though `addons/godot_mcp_android/` is still recommended for compatibility with the auto-updater and `project.godot`.
 
 2. Open your project in **Godot 4.8.0** on Android.
 3. Navigate to **Project → Project Settings → Plugins**.

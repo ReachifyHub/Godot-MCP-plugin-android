@@ -6,9 +6,9 @@ extends RefCounted
 ## Uses pure Godot APIs (Android-safe); runtime probe tools gracefully report when
 ## mcp_runtime_probe.gd is not registered as an autoload.
 
-const GenericTool := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_generic_tool.gd")
-const MCPPathsRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_paths.gd")
-const MCPAndroidDebuggerRef := preload("res://addons/godot_mcp_android/scripts/runtime/mcp_android_debugger.gd")
+const GenericTool := preload("../../protocol/mcp_generic_tool.gd")
+const MCPPathsRef := preload("../../protocol/mcp_paths.gd")
+const MCPAndroidDebuggerRef := preload("../../runtime/mcp_android_debugger.gd")
 
 const _PERF_MONITORS := {
 	"fps": Performance.TIME_FPS,
@@ -275,18 +275,27 @@ func _err(msg: String) -> Dictionary:
 	return {"ok": false, "error": msg}
 
 
+func _plugin_root() -> String:
+	var script_obj: Script = get_script()
+	if script_obj != null and not script_obj.resource_path.is_empty():
+		return script_obj.resource_path.get_base_dir().path_join("../../..").simplify_path()
+	return "res://addons/godot_mcp_android"
+
+
 func _require_probe() -> Dictionary:
 	if not _ei.is_playing_scene():
 		return _err("No play session is running. Call play_scene first.")
 	if _dbg == null or not _dbg.is_connected_to_probe():
-		return _err("Runtime probe not connected. Register res://addons/godot_mcp_android/scripts/runtime/mcp_runtime_probe.gd as an autoload.")
+		var probe_path := _plugin_root().path_join("scripts/runtime/mcp_runtime_probe.gd")
+		return _err("Runtime probe not connected. Register %s as an autoload." % probe_path)
 	return {"ok": true}
 
 
 func _get_addon_info(_args: Dictionary) -> Dictionary:
 	var cfg := ConfigFile.new()
 	var version := "unknown"
-	if cfg.load("res://addons/godot_mcp_android/plugin.cfg") == OK:
+	var cfg_path := _plugin_root().path_join("plugin.cfg")
+	if cfg.load(cfg_path) == OK:
 		version = str(cfg.get_value("plugin", "version", "unknown"))
 	var tool_count := 0
 	var reg := _get_registry()

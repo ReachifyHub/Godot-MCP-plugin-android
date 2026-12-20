@@ -2,8 +2,8 @@
 class_name MCPHttpServer
 extends RefCounted
 
-const MCPDispatcher := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_dispatcher.gd")
-const MCPAndroidDebuggerRef := preload("res://addons/godot_mcp_android/scripts/runtime/mcp_android_debugger.gd")
+const MCPDispatcher := preload("../protocol/mcp_dispatcher.gd")
+const MCPAndroidDebuggerRef := preload("../runtime/mcp_android_debugger.gd")
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_HTTP_PORT := "godot_mcp_android/http_port"

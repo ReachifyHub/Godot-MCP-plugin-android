@@ -1,10 +1,10 @@
 @tool
 extends EditorPlugin
 
-const MCPHttpServer := preload("res://addons/godot_mcp_android/scripts/server/mcp_http_server.gd")
-const MCPWebSocketServer := preload("res://addons/godot_mcp_android/scripts/server/mcp_websocket_server.gd")
-const MCPUpdaterDock := preload("res://addons/godot_mcp_android/scripts/ui/mcp_updater_dock.gd")
-const MCPAndroidDebuggerRef := preload("res://addons/godot_mcp_android/scripts/runtime/mcp_android_debugger.gd")
+const MCPHttpServer := preload("scripts/server/mcp_http_server.gd")
+const MCPWebSocketServer := preload("scripts/server/mcp_websocket_server.gd")
+const MCPUpdaterDock := preload("scripts/ui/mcp_updater_dock.gd")
+const MCPAndroidDebuggerRef := preload("scripts/runtime/mcp_android_debugger.gd")
 
 var _http_server: MCPHttpServer
 var _websocket_server: MCPWebSocketServer

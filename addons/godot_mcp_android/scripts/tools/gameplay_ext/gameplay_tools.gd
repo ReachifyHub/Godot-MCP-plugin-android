@@ -4,9 +4,9 @@ extends RefCounted
 ## Physics, Input Map, Audio, TileMap/TileSet, Theme/UI, Particles, Navigation,
 ## Shaders, Visual Shaders, and 3D scene tools ported from HybridIndie godot-mcp.
 
-const GenericTool := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_generic_tool.gd")
-const MCPPathsRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_paths.gd")
-const Coerce := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_type_coerce.gd")
+const GenericTool := preload("../../protocol/mcp_generic_tool.gd")
+const MCPPathsRef := preload("../../protocol/mcp_paths.gd")
+const Coerce := preload("../../protocol/mcp_type_coerce.gd")
 
 
 static func create_tools(ei: EditorInterface) -> Array[MCPTool]:

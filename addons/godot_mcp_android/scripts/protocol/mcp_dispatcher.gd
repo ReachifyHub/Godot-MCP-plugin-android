@@ -2,10 +2,10 @@
 class_name MCPDispatcher
 extends RefCounted
 
-const MCPResponse := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_response.gd")
-const MCPToolRegistry := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_tool_registry.gd")
+const MCPResponse := preload("mcp_response.gd")
+const MCPToolRegistry := preload("mcp_tool_registry.gd")
 
-const MCPAndroidDebuggerRef := preload("res://addons/godot_mcp_android/scripts/runtime/mcp_android_debugger.gd")
+const MCPAndroidDebuggerRef := preload("../runtime/mcp_android_debugger.gd")
 
 var _registry: MCPToolRegistry
 

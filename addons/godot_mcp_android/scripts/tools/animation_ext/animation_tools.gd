@@ -3,8 +3,8 @@ class_name MCPAnimationExtTools
 extends RefCounted
 ## Animation authoring tools ported from HybridIndie handlers/animation.gd.
 
-const GenericTool := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_generic_tool.gd")
-const Coerce := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_type_coerce.gd")
+const GenericTool := preload("../../protocol/mcp_generic_tool.gd")
+const Coerce := preload("../../protocol/mcp_type_coerce.gd")
 
 const _TRACK_TYPES := {
 	"value": Animation.TYPE_VALUE,

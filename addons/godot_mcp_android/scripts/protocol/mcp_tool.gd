@@ -2,8 +2,8 @@
 class_name MCPTool
 extends RefCounted
 
-const MCPPathsRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_paths.gd")
-const MCPTypeCoerceRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_type_coerce.gd")
+const MCPPathsRef := preload("mcp_paths.gd")
+const MCPTypeCoerceRef := preload("mcp_type_coerce.gd")
 
 var editor_interface: EditorInterface
 

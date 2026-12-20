@@ -5,7 +5,7 @@ extends Node
 ## output capture while running a scene from the Godot Android editor.
 ## No-ops outside an active debug session.
 
-const Coerce := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_type_coerce.gd")
+const Coerce := preload("../protocol/mcp_type_coerce.gd")
 const MAX_DEPTH := 24
 const OUTPUT_RING_MAX := 500
 

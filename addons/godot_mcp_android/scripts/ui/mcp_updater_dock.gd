@@ -313,7 +313,11 @@ func _ensure_parent_dir(file_path: String) -> Error:
 
 func _get_installed_version() -> String:
 	var config := ConfigFile.new()
-	var error := config.load("res://addons/godot_mcp_android/plugin.cfg")
+	var cfg_path := "res://addons/godot_mcp_android/plugin.cfg"
+	var script_obj: Script = get_script()
+	if script_obj != null and not script_obj.resource_path.is_empty():
+		cfg_path = script_obj.resource_path.get_base_dir().path_join("../../plugin.cfg").simplify_path()
+	var error := config.load(cfg_path)
 	if error != OK:
 		return "unknown"
 	return String(config.get_value("plugin", "version", "unknown"))

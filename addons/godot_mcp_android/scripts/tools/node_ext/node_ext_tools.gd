@@ -4,8 +4,8 @@ extends RefCounted
 ## Node manipulation, inspection, signals, groups, batch edits, undo/redo,
 ## and class introspection tools ported from HybridIndie godot-mcp.
 
-const GenericTool := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_generic_tool.gd")
-const Coerce := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_type_coerce.gd")
+const GenericTool := preload("../../protocol/mcp_generic_tool.gd")
+const Coerce := preload("../../protocol/mcp_type_coerce.gd")
 
 
 static func create_tools(ei: EditorInterface) -> Array[MCPTool]:

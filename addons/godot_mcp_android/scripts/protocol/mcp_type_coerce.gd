@@ -6,7 +6,7 @@ extends RefCounted
 ## Plane, Basis, Transform2D/3D, Projection, Packed*Arrays, NodePath, StringName,
 ## Resource res:// / uid:// loading, and NaN/INF sentinels.
 
-const MCPPathsRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_paths.gd")
+const MCPPathsRef := preload("mcp_paths.gd")
 
 const NAN_SENTINEL := "__nan__"
 const INF_SENTINEL := "__inf__"

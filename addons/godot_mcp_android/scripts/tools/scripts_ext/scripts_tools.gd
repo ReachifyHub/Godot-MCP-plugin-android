@@ -4,8 +4,8 @@ extends RefCounted
 ## GDScript authoring, patching, attaching, and in-process syntax validation
 ## (no desktop subprocess needed). Ported from HybridIndie handlers/scripts.gd.
 
-const GenericTool := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_generic_tool.gd")
-const MCPPathsRef := preload("res://addons/godot_mcp_android/scripts/protocol/mcp_paths.gd")
+const GenericTool := preload("../../protocol/mcp_generic_tool.gd")
+const MCPPathsRef := preload("../../protocol/mcp_paths.gd")
 
 
 static func create_tools(ei: EditorInterface) -> Array[MCPTool]:
