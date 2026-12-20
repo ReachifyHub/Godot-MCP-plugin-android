@@ -1,0 +1,52 @@
+# Test Results — Godot MCP Android (v0.4.0)
+
+> **Important honesty notice**: This build container does **not** have a Godot binary (`which godot` / `which godot4` → `NOT FOUND`) and does not run the Android OS. Therefore, **no live Godot 4.8.0 Android editor runtime execution or live HTTP/WS calls against Godot were executed in this environment**. All automated checks below are static/structural checks run directly against the source files. Live device verification checklist is included at the bottom.
+
+## 1. Automated Static Verification (Executed)
+
+| Check | Result | Details |
+|---|---|---|
+| Godot binary availability | `NOT FOUND` | Linux container lacks `godot` / `godot4`; live runtime tests require an Android device with Godot 4.8.0 |
+| GDScript file inventory | **PASS** | `38` `.gd` files scanned under `addons/godot_mcp_android/` |
+| Balanced delimiters & string literals | **PASS** | `0` unmatched/mismatched `()`, `[]`, `{}` or unclosed strings across all 38 files |
+| `preload("res://...")` path integrity | **PASS** | `59` preload targets verified to exist on disk |
+| Duplicate `class_name` check (internal) | **PASS** | `18` unique `class_name` declarations, `0` internal collisions |
+| Duplicate `class_name` check (vs HybridIndie) | **PASS** | `0` overlaps after renaming `MCPPaths` → `MCPAndroidPaths` and `MCPTypeCoerce` → `MCPAndroidTypeCoerce` |
+| Forbidden desktop/broken API scan | **PASS** | `0` occurrences of `OS.execute`, `OS.create_process`, `OS.shell_open`, `EditorExportPlatform`, or invalid `EditorDebuggerSession.debug_*` methods |
+| Strict declaration ordering (`const` before `var`) | **PASS** | `0` warnings after moving `MCPAndroidDebuggerRef` preload above `var` fields in HTTP/WS servers |
+| Duplicate tool name check | **PASS** | `163` unique tool names (`18` original + `145` ported), `0` duplicates |
+| Handler function binding check | **PASS** | Every `GenericTool.new(..., handler, ...)` target exists as a `func` in its pack file |
+| Preserved server contract check | **PASS** | HTTP port `8765`, WS port `8766`, `GET /health`, `POST /`, `POST /rpc`, CORS headers preserved |
+| Destructive confirmation guards | **PASS** | `8` destructive tools explicitly enforce `confirm=true` |
+| Cross-check vs HybridIndie `@mcp.tool` | **DONE** | `202` HybridIndie tools inventoried; `141` match exact names, `61` documented in [UNPORTED_TOOLS.md](UNPORTED_TOOLS.md) |
+
+## 2. Bugs Found & Fixed During Audit
+
+1. **Invalid debugger step/continue methods (`runtime_tools.gd`)**: Fixed `debug_continue()`, `debug_next()`, `debug_step()`, and `debug_out()` (which do not exist on `EditorDebuggerSession`) to check `session.is_breaked()` and call `session.send_message("continue"|"next"|"step"|"out", [])`, matching HybridIndie `handlers/debugger.gd`.
+2. **Missing breakpoint path validation (`runtime_tools.gd`)**: Added `MCPPathsRef.res_path_error(path)` checks in `_set_breakpoint` and `_remove_breakpoint`.
+3. **Un-owned descendants on `duplicate_node` (`node_ext_tools.gd`)**: Added recursive `_own_tree(dup, root)` do-action so duplicated subtrees persist when saved.
+4. **Property coercion & leak safety (`gameplay_tools.gd`)**: Added `_apply_coerced_props()` for `setup_collision` and `set_particle_material`, explicit `is TileMapLayer` guards (avoiding wrong-arg-count calls on legacy `TileMap`), and `eff.free()` guard for non-`RefCounted` invalid classes in `add_audio_bus_effect`.
+5. **Resource reference coercion (`resources_tools.gd`)**: Added `TYPE_OBJECT` handling via `Coerce.object_from_json()` in `create_resource` and `set_resource_property`.
+6. **Subdir creation & String serialization (`scene_ext_tools.gd`)**: Ensured parent directories exist before `ResourceSaver.save()` in `extract_scene`, and converted `StringName` groups to `Array[String]` in `snapshot_subtree`.
+7. **`class_name` collision risk (`mcp_paths.gd`, `mcp_type_coerce.gd`)**: Renamed to `MCPAndroidPaths` and `MCPAndroidTypeCoerce`.
+8. **Declaration order (`mcp_http_server.gd`, `mcp_websocket_server.gd`)**: Moved `const MCPAndroidDebuggerRef` above `var` declarations.
+9. **Circular `RefCounted` memory leak (`runtime_tools.gd`)**: Switched `_registry` to `weakref(registry_ref)` so `MCPToolRegistry` can be freed cleanly when the plugin is disabled or reloaded.
+10. **Strict GDScript 4.x typing (`animation_tools.gd`, `gameplay_tools.gd`, `node_ext_tools.gd`, `resources_tools.gd`, `scene_ext_tools.gd`, `scripts_tools.gd`, `mcp_tool.gd`, `mcp_dispatcher.gd`)**: Replaced `:=` on `Variant` expressions (`ClassDB.instantiate`, `ResourceLoader.load`, `dict.get`) with explicit `: Variant =`, replaced `as Vector2`/`Vector2i`/`Color` value casts with explicit typed assignments, and renamed duplicate `out` variables inside `to_json()` match branches.
+11. **Input/setting & shader coercion guards (`gameplay_tools.gd`, `resources_tools.gd`)**: Guarded `ProjectSettings.get_setting(key)` in `get_input_action_events`, validated `directories` is an `Array` in `scaffold_project`, checked `ProjectSettings.has_setting("autoload/" + name)` before unregistering, and added `_coerce_shader_value()` so JSON `{x,y}`, `{x,y,z}`, `{r,g,b,a}`, and hex colors convert cleanly for `set_shader_param`.
+
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — NOT YET RUN)
+
+Run these steps on your Android device after copying `addons/godot_mcp_android/` and enabling the plugin:
+
+1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
+2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.4.0"`.
+4. **Tool Count & Filter**: `tools/list` returns `163` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
+5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
+6. **Priority Ported Smoke Test**:
+   - Scene/Node: `create_scene`, `compose_node`, `duplicate_node`, `connect_signal`, `undo`, `redo`, `delete_node` (verify rejected without `confirm: true`, accepted with `confirm: true`).
+   - Scripts/Resources: `write_script`, `validate_gdscript` (valid + syntax error), `create_resource`, `validate_project`.
+   - Animation/Gameplay: `create_animation`, `add_animation_track`, `insert_keyframe`, `setup_physics_body`, `setup_collision`, `get_audio_bus_layout`.
+   - Runtime (with `mcp_runtime_probe.gd` autoload): `play_scene`, `is_playing`, `get_game_scene_tree`, `get_performance_monitors`, `capture_game_screenshot`, `simulate_action`, `set_breakpoint`, `force_break`, `step_over`, `continue_execution`, `stop_scene`.
+7. **WebSocket Test**: Connect to `ws://127.0.0.1:8766` and invoke `get_addon_info` and `ping`.
+8. **GPT Mobile Test**: Reconnect existing GPT Mobile client and confirm existing 18 workflows continue working unchanged.
