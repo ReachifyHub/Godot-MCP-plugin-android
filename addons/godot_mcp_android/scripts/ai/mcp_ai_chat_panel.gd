@@ -3176,8 +3176,13 @@ func _open_thinking_modal() -> void:
 
 func _sanitize_prompt_text(raw: String) -> String:
 	var clean := raw.replace("\r\n", "\n").replace("\r", "\n")
-	if clean.contains(char(0)):
-		clean = clean.replace(char(0), "")
+	var bytes := clean.to_utf8_buffer()
+	if bytes.has(0):
+		var filtered := PackedByteArray()
+		for b in bytes:
+			if b != 0:
+				filtered.append(b)
+		clean = filtered.get_string_from_utf8()
 	return clean
 
 
@@ -3287,8 +3292,8 @@ func _on_input_text_changed() -> void:
 	var cur_len := cur.length()
 	var delta := cur_len - _last_input_text_len
 
-	# Strip null bytes that can truncate TextEdit C-strings on Android.
-	if cur.contains(char(0)) or cur.contains("\r"):
+	# Strip carriage returns and null bytes (without char(0), which Godot 4.8 rejects at parse time).
+	if cur.contains("\r") or (cur_len <= INPUT_AUTO_FOLD_CHARS and cur.to_utf8_buffer().has(0)):
 		var clean := _sanitize_prompt_text(cur)
 		_set_input_text_safe(clean)
 		cur = clean

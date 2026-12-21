@@ -84,14 +84,16 @@
 28. **Android `list_files` & `get_filesystem_tree` Reliability Fixes (v0.6.1)**:
     - Hardened `list_files_tool.gd`: skips `.godot`/`.git`/`__pycache__`/hidden dirs by default, stops aborting on unreadable subdirectories (`skipped_dirs`), normalizes root aliases (`/`/`./`/`res:///`), handles single-file paths, accepts `dir`/`directory`/`folder` aliases, adds `include`/`include_hidden`/`skip_addons` filters, sorts output, sets `include_navigational = false`, guards against symlink loops, and falls back to `ProjectSettings.globalize_path()` and `EditorFileSystem`.
     - Hardened `_build_tree()` in `resources_tools.gd` with the same hidden/cache skip list, `include_navigational = false`, and `globalize_path()` fallback.
+29. **Fixed Godot 4.8 `char(0)` Parse Error (v0.6.2)**:
+    - Replaced all `char(0)` calls in `mcp_ai_chat_panel.gd` (`_sanitize_prompt_text` and `_on_input_text_changed`) with `PackedByteArray` zero-byte filtering (`to_utf8_buffer().has(0)`), fixing the parse error reported by Godot 4.8 on Android.
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.1)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.2)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.1"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.2"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
