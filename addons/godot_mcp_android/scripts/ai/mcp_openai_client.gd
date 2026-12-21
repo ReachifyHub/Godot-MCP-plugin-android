@@ -126,7 +126,7 @@ func _start_request(
 
 	var headers := PackedStringArray()
 	# Note: Godot 4 HTTPClient.request() adds the Host header automatically; duplicating it breaks strict CDNs/proxies.
-	headers.append("User-Agent: Godot-MCP-Android/0.5.2")
+	headers.append("User-Agent: Godot-MCP-Android/0.5.3")
 	headers.append("Accept: %s" % ("text/event-stream, application/json" if accept_sse else "application/json"))
 	headers.append("Accept-Encoding: identity")
 	headers.append("Connection: close")
@@ -482,21 +482,113 @@ func _emit_chat_complete() -> void:
 	var tool_calls: Array = []
 	for i in range(ordered_keys.size()):
 		var tc: Dictionary = _tool_calls_by_index[ordered_keys[i]]
-		if str(tc.get("id", "")).is_empty():
-			tc["id"] = "call_%d_%d" % [Time.get_ticks_msec(), i]
+		var base_id := str(tc.get("id", "")).strip_edges()
+		if base_id.is_empty():
+			base_id = "call_%d_%d" % [Time.get_ticks_msec(), i]
 		var fn_d: Dictionary = tc.get("function", {})
-		if not str(fn_d.get("name", "")).is_empty():
-			tool_calls.append(tc)
+		var raw_name := str(fn_d.get("name", ""))
+		if raw_name.strip_edges().is_empty():
+			continue
+		var raw_args := str(fn_d.get("arguments", "{}"))
+		var cleaned := _sanitize_tool_call(base_id, raw_name, raw_args)
+		for c_tc in cleaned:
+			tool_calls.append(c_tc)
 
+	var clean_content := _strip_leaked_dsml(_accum_content)
 	var result := {
 		"role": "assistant",
-		"content": _accum_content,
+		"content": clean_content,
 		"reasoning": _accum_reasoning,
 		"tool_calls": tool_calls,
 	}
 	var usage_copy := _usage.duplicate(true)
 	_cleanup()
 	chat_completed.emit(result, usage_copy)
+
+
+static func _sanitize_tool_call(base_id: String, raw_name: String, raw_args: String) -> Array:
+	var trimmed := raw_name.strip_edges()
+	# Normal clean tool name (fast path)
+	if _is_clean_tool_name(trimmed):
+		return [{
+			"id": base_id,
+			"type": "function",
+			"function": {"name": trimmed, "arguments": raw_args},
+		}]
+
+	# Some OpenAI-compatible proxies (e.g. Qwen/DeepSeek via NanoGPT) leak DSML/XML
+	# tags directly into function.name, such as:
+	#   get_project_info"/>\n< | DSML | invoke name="get_scene_tree"/>\n</ | DSML | tool_calls>
+	var out: Array = []
+	var seen_names: Dictionary = {}
+
+	# Extract the leading identifier before quotes, tags, slashes, or whitespace.
+	var first_name := ""
+	for i in range(trimmed.length()):
+		var ch := trimmed[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_":
+			first_name += ch
+		else:
+			break
+	if not first_name.is_empty():
+		seen_names[first_name] = true
+		var safe_args := raw_args.strip_edges()
+		if safe_args.is_empty() or not safe_args.begins_with("{"):
+			safe_args = "{}"
+		out.append({
+			"id": base_id,
+			"type": "function",
+			"function": {"name": first_name, "arguments": safe_args},
+		})
+
+	# Recover any additional `invoke name="..."` calls appended in the corrupted name.
+	var re := RegEx.new()
+	if re.compile("invoke\\s+name\\s*=\\s*[\"']([A-Za-z0-9_]+)[\"']") == OK:
+		var matches := re.search_all(trimmed)
+		var extra_idx := 1
+		for m in matches:
+			var extra_name := m.get_string(1).strip_edges()
+			if extra_name.is_empty() or seen_names.has(extra_name):
+				continue
+			seen_names[extra_name] = true
+			out.append({
+				"id": "%s_%d" % [base_id, extra_idx],
+				"type": "function",
+				"function": {"name": extra_name, "arguments": "{}"},
+			})
+			extra_idx += 1
+
+	if out.is_empty():
+		# Fall back to single-line trimmed name so the error card stays readable.
+		out.append({
+			"id": base_id,
+			"type": "function",
+			"function": {"name": trimmed.split("\n")[0].left(64), "arguments": raw_args},
+		})
+	return out
+
+
+static func _is_clean_tool_name(name: String) -> bool:
+	if name.is_empty():
+		return false
+	for i in range(name.length()):
+		var ch := name[i]
+		var ok := (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-"
+		if not ok:
+			return false
+	return true
+
+
+static func _strip_leaked_dsml(text: String) -> String:
+	if text.is_empty() or (not text.contains("DSML") and not text.contains("<tool_call>")):
+		return text
+	var re := RegEx.new()
+	var cleaned := text
+	if re.compile("(?s)<\\s*\\|\\s*DSML\\s*\\|[^>]*>.*?</\\s*\\|\\s*DSML\\s*\\|\\s*tool_calls\\s*>") == OK:
+		cleaned = re.sub(cleaned, "", true)
+	if re.compile("(?s)</?\\s*\\|\\s*DSML\\s*\\|[^>]*>") == OK:
+		cleaned = re.sub(cleaned, "", true)
+	return cleaned.strip_edges()
 
 
 func _extract_error_message(dict: Dictionary) -> String:

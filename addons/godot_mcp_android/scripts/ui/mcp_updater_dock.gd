@@ -29,6 +29,7 @@ var _host_input: LineEdit
 var _http_port_spin: SpinBox
 var _ws_port_spin: SpinBox
 var _apply_button: Button
+var show_server_settings := true
 
 
 func _init() -> void:
@@ -93,6 +94,9 @@ func _build_ui() -> void:
 	_file_dialog.add_filter("*.zip", "ZIP Archive")
 	_file_dialog.file_selected.connect(_on_zip_file_selected)
 	add_child(_file_dialog)
+
+	if not show_server_settings:
+		return
 
 	var separator := HSeparator.new()
 	add_child(separator)

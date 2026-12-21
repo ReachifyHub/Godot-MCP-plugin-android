@@ -3,14 +3,18 @@ class_name MCPAIChatPanel
 extends Control
 ## Full-screen mobile-first AI Chat workspace living in Godot's Main Screen tab
 ## ("AI Chat" alongside 2D / 3D / Script / AssetLib). Connects directly to ANY
-## OpenAI-compatible API with real SSE token streaming and calls all 163 MCP tools
+## OpenAI-compatible API with real SSE token streaming and calls all 161 MCP tools
 ## in-process through the shared MCPDispatcher (zero localhost socket overhead).
 
 const MCPAIStoreRef := preload("mcp_ai_store.gd")
 const MCPOpenAIClientRef := preload("mcp_openai_client.gd")
 const MCPDispatcherRef := preload("../protocol/mcp_dispatcher.gd")
 const MCPToolRegistryRef := preload("../protocol/mcp_tool_registry.gd")
+const MCPUpdaterDockRef := preload("../ui/mcp_updater_dock.gd")
 
+const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
+const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
+const SETTING_WS_PORT := "godot_mcp_android/ws_port"
 const MAX_TOOL_OUTPUT_CHARS := 8000
 const MAX_API_HISTORY_MESSAGES := 48
 
@@ -30,6 +34,7 @@ const COL_ERR := Color(0.910, 0.318, 0.318)
 
 var _ei: EditorInterface
 var _dispatcher: MCPDispatcherRef
+var _plugin: EditorPlugin = null
 var _client: MCPOpenAIClientRef
 
 var _settings: Dictionary = {}
@@ -56,6 +61,7 @@ var _status_dot: ColorRect
 var _model_btn: Button
 var _tools_btn: Button
 var _skills_btn: Button
+var _server_btn: Button
 var _status_label: Label
 var _scroll: ScrollContainer
 var _messages_vbox: VBoxContainer
@@ -81,11 +87,19 @@ var _tools_summary_label: Label = null
 var _skill_id_edit: LineEdit = null
 var _skill_title_edit: LineEdit = null
 var _skill_body_edit: TextEdit = null
+var _server_http_status_lbl: Label = null
+var _server_ws_status_lbl: Label = null
+var _server_host_input: LineEdit = null
+var _server_http_port_spin: SpinBox = null
+var _server_ws_port_spin: SpinBox = null
+var _server_notice_lbl: Label = null
+var _last_server_poll_ms: int = 0
 
 
-func setup(editor_interface: EditorInterface, dispatcher: MCPDispatcherRef) -> void:
+func setup(editor_interface: EditorInterface, dispatcher: MCPDispatcherRef, plugin: EditorPlugin = null) -> void:
 	_ei = editor_interface
 	_dispatcher = dispatcher
+	_plugin = plugin
 
 
 func _ready() -> void:
@@ -127,6 +141,11 @@ func _process(_delta: float) -> void:
 			_kb_spacer.custom_minimum_size = Vector2(0, maxf(0.0, local_h))
 			if local_h > 0.0:
 				_auto_scroll_pending = true
+
+	var now_ms := Time.get_ticks_msec()
+	if now_ms - _last_server_poll_ms >= 1000:
+		_last_server_poll_ms = now_ms
+		_refresh_server_badge()
 
 
 func _build_ui() -> void:
@@ -185,6 +204,10 @@ func _build_ui() -> void:
 	var new_btn := _make_chip_button("+ New", COL_SURFACE)
 	new_btn.pressed.connect(_start_new_chat)
 	header_flow.add_child(new_btn)
+
+	_server_btn = _make_chip_button("Server", COL_SURFACE)
+	_server_btn.pressed.connect(_open_server_modal)
+	header_flow.add_child(_server_btn)
 
 	var settings_btn := _make_chip_button("Settings", COL_SURFACE)
 	settings_btn.pressed.connect(_open_settings_modal)
@@ -387,6 +410,64 @@ func _refresh_header_badges() -> void:
 
 	var enabled_skills: Array = _settings.get("enabled_skills", [])
 	_skills_btn.text = "Skills (%d)" % enabled_skills.size()
+	_refresh_server_badge()
+
+
+func _get_plugin_server_status() -> Dictionary:
+	if _plugin != null and _plugin.has_method("get_server_status"):
+		var s: Variant = _plugin.call("get_server_status")
+		if typeof(s) == TYPE_DICTIONARY:
+			return s as Dictionary
+	return {
+		"http_listening": false,
+		"ws_listening": false,
+		"host": str(ProjectSettings.get_setting(SETTING_BIND_HOST, "127.0.0.1")),
+		"http_port": int(ProjectSettings.get_setting(SETTING_HTTP_PORT, 8765)),
+		"ws_port": int(ProjectSettings.get_setting(SETTING_WS_PORT, 8766)),
+		"http_error": "",
+		"ws_error": "",
+	}
+
+
+func _refresh_server_badge() -> void:
+	if _server_btn == null or not is_instance_valid(_server_btn):
+		return
+	var st := _get_plugin_server_status()
+	var http_up := bool(st.get("http_listening", false))
+	var ws_up := bool(st.get("ws_listening", false))
+	if http_up and ws_up:
+		_server_btn.text = "Server: ON"
+		_server_btn.add_theme_color_override("font_color", COL_OK.lightened(0.2))
+	elif http_up or ws_up:
+		_server_btn.text = "Server: PART"
+		_server_btn.add_theme_color_override("font_color", COL_WARN.lightened(0.2))
+	else:
+		_server_btn.text = "Server: OFF"
+		_server_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.2))
+
+	if _server_http_status_lbl != null and is_instance_valid(_server_http_status_lbl):
+		var host := str(st.get("host", "127.0.0.1"))
+		var hp := int(st.get("http_port", 8765))
+		var herr := str(st.get("http_error", ""))
+		_server_http_status_lbl.text = "HTTP  http://%s:%d  —  %s%s" % [
+			host,
+			hp,
+			"Listening" if http_up else "Stopped",
+			(" (%s)" % herr) if not herr.is_empty() else "",
+		]
+		_server_http_status_lbl.add_theme_color_override("font_color", COL_OK.lightened(0.15) if http_up else COL_ERR.lightened(0.15))
+
+	if _server_ws_status_lbl != null and is_instance_valid(_server_ws_status_lbl):
+		var host_ws := str(st.get("host", "127.0.0.1"))
+		var wp := int(st.get("ws_port", 8766))
+		var werr := str(st.get("ws_error", ""))
+		_server_ws_status_lbl.text = "WS    ws://%s:%d  —  %s%s" % [
+			host_ws,
+			wp,
+			"Listening" if ws_up else "Stopped",
+			(" (%s)" % werr) if not werr.is_empty() else "",
+		]
+		_server_ws_status_lbl.add_theme_color_override("font_color", COL_OK.lightened(0.15) if ws_up else COL_ERR.lightened(0.15))
 
 
 func _set_status(text: String, color: Color = COL_MUTED) -> void:
@@ -580,16 +661,13 @@ func _get_active_openai_tools() -> Array:
 	var enabled_cats: Array = _settings.get("enabled_categories", [])
 	if enabled_cats.is_empty():
 		return []
-	var allow_all := enabled_cats.has("*")
-	var defs: Array = registry.list_tool_definitions("")
+	# Filter via MCPToolRegistry directly because MCP get_definition() omits "category".
+	var defs: Array = registry.list_tool_definitions_for_categories(enabled_cats)
 	var out: Array = []
 	for d_var in defs:
 		if typeof(d_var) != TYPE_DICTIONARY:
 			continue
 		var d: Dictionary = d_var
-		var cat := str(d.get("category", ""))
-		if not allow_all and not enabled_cats.has(cat):
-			continue
 		var schema: Dictionary = d.get("inputSchema", {"type": "object", "properties": {}})
 		out.append({
 			"type": "function",
@@ -943,7 +1021,10 @@ func _update_tool_card(refs: Dictionary, entry: Dictionary) -> void:
 	sb.border_width_left = 3
 	sb.border_color = accent
 	card.add_theme_stylebox_override("panel", sb)
-	btn.text = "[%s]  %s" % [tag, tname]
+	var display_name := tname.replace("\r", " ").replace("\n", " ").strip_edges()
+	if display_name.length() > 48:
+		display_name = display_name.left(45) + "..."
+	btn.text = "[%s]  %s" % [tag, display_name]
 	btn.add_theme_color_override("font_color", accent.lightened(0.2))
 	var res_txt := str(entry.get("result", ""))
 	detail.text = "Args:\n%s%s" % [
@@ -1011,6 +1092,9 @@ func _close_modal() -> void:
 	_testing_connection = false
 	_settings_status_label = null
 	_settings_models_opt = null
+	_server_http_status_lbl = null
+	_server_ws_status_lbl = null
+	_server_notice_lbl = null
 
 
 func _set_settings_status(text: String, color: Color) -> void:
@@ -1436,6 +1520,164 @@ func _open_chats_modal() -> void:
 			_open_chats_modal()
 		)
 		row.add_child(del_btn)
+
+
+func _open_server_modal() -> void:
+	var body := _open_modal("MCP Server & Updates")
+
+	var help := Label.new()
+	help.text = "Control the local HTTP & WebSocket MCP servers for external clients (GPT Mobile, etc.) and manage plugin updates right here. Built-in AI Chat works in-process even if the external servers are stopped."
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help.add_theme_font_size_override("font_size", 11)
+	help.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(help)
+
+	var status_card := PanelContainer.new()
+	status_card.add_theme_stylebox_override("panel", _style_box(COL_SURFACE, COL_BORDER, 8, 12, 10, 1))
+	body.add_child(status_card)
+
+	var status_v := VBoxContainer.new()
+	status_v.add_theme_constant_override("separation", 6)
+	status_card.add_child(status_v)
+
+	_server_http_status_lbl = Label.new()
+	_server_http_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_server_http_status_lbl.add_theme_font_size_override("font_size", 12)
+	status_v.add_child(_server_http_status_lbl)
+
+	_server_ws_status_lbl = Label.new()
+	_server_ws_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_server_ws_status_lbl.add_theme_font_size_override("font_size", 12)
+	status_v.add_child(_server_ws_status_lbl)
+
+	var ctrl_row := HFlowContainer.new()
+	ctrl_row.add_theme_constant_override("h_separation", 8)
+	ctrl_row.add_theme_constant_override("v_separation", 8)
+	body.add_child(ctrl_row)
+
+	var start_btn := Button.new()
+	start_btn.text = "Start Server"
+	start_btn.custom_minimum_size = Vector2(108, 38)
+	start_btn.add_theme_stylebox_override("normal", _style_box(COL_OK.darkened(0.35), COL_OK, 8, 12, 6, 1))
+	start_btn.add_theme_color_override("font_color", Color.WHITE)
+	start_btn.pressed.connect(func() -> void:
+		if _plugin != null and _plugin.has_method("start_servers"):
+			_plugin.call("start_servers")
+		_refresh_server_badge()
+		if _server_notice_lbl != null and is_instance_valid(_server_notice_lbl):
+			_server_notice_lbl.text = "Server start requested."
+			_server_notice_lbl.add_theme_color_override("font_color", COL_OK)
+	)
+	ctrl_row.add_child(start_btn)
+
+	var stop_btn := Button.new()
+	stop_btn.text = "Stop Server"
+	stop_btn.custom_minimum_size = Vector2(108, 38)
+	stop_btn.add_theme_stylebox_override("normal", _style_box(COL_ERR.darkened(0.35), COL_ERR, 8, 12, 6, 1))
+	stop_btn.add_theme_color_override("font_color", Color.WHITE)
+	stop_btn.pressed.connect(func() -> void:
+		if _plugin != null and _plugin.has_method("stop_servers"):
+			_plugin.call("stop_servers")
+		_refresh_server_badge()
+		if _server_notice_lbl != null and is_instance_valid(_server_notice_lbl):
+			_server_notice_lbl.text = "External MCP servers stopped. Built-in AI Chat still works."
+			_server_notice_lbl.add_theme_color_override("font_color", COL_WARN)
+	)
+	ctrl_row.add_child(stop_btn)
+
+	var restart_btn := _make_chip_button("Restart", COL_SURFACE_ALT)
+	restart_btn.custom_minimum_size = Vector2(96, 38)
+	restart_btn.pressed.connect(func() -> void:
+		if _plugin != null and _plugin.has_method("restart_servers"):
+			_plugin.call("restart_servers")
+		_refresh_server_badge()
+		if _server_notice_lbl != null and is_instance_valid(_server_notice_lbl):
+			_server_notice_lbl.text = "Servers restarted."
+			_server_notice_lbl.add_theme_color_override("font_color", COL_ACCENT)
+	)
+	ctrl_row.add_child(restart_btn)
+
+	_server_notice_lbl = Label.new()
+	_server_notice_lbl.text = ""
+	_server_notice_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_server_notice_lbl.add_theme_font_size_override("font_size", 11)
+	body.add_child(_server_notice_lbl)
+
+	body.add_child(HSeparator.new())
+	body.add_child(_field_label("Bind Host & Ports"))
+
+	var st := _get_plugin_server_status()
+	var host_row := HBoxContainer.new()
+	host_row.add_theme_constant_override("separation", 6)
+	body.add_child(host_row)
+	var host_lbl := Label.new()
+	host_lbl.text = "Host"
+	host_lbl.custom_minimum_size = Vector2(76, 0)
+	host_lbl.add_theme_color_override("font_color", COL_MUTED)
+	host_row.add_child(host_lbl)
+	_server_host_input = LineEdit.new()
+	_server_host_input.text = str(st.get("host", "127.0.0.1"))
+	_server_host_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host_row.add_child(_server_host_input)
+
+	var ports_row := HFlowContainer.new()
+	ports_row.add_theme_constant_override("h_separation", 12)
+	ports_row.add_theme_constant_override("v_separation", 8)
+	body.add_child(ports_row)
+
+	var hp_box := VBoxContainer.new()
+	hp_box.add_child(_field_label("HTTP Port"))
+	_server_http_port_spin = SpinBox.new()
+	_server_http_port_spin.min_value = 1
+	_server_http_port_spin.max_value = 65535
+	_server_http_port_spin.step = 1
+	_server_http_port_spin.value = int(st.get("http_port", 8765))
+	hp_box.add_child(_server_http_port_spin)
+	ports_row.add_child(hp_box)
+
+	var wp_box := VBoxContainer.new()
+	wp_box.add_child(_field_label("WS Port"))
+	_server_ws_port_spin = SpinBox.new()
+	_server_ws_port_spin.min_value = 1
+	_server_ws_port_spin.max_value = 65535
+	_server_ws_port_spin.step = 1
+	_server_ws_port_spin.value = int(st.get("ws_port", 8766))
+	wp_box.add_child(_server_ws_port_spin)
+	ports_row.add_child(wp_box)
+
+	var apply_btn := Button.new()
+	apply_btn.text = "Apply & Restart Servers"
+	apply_btn.custom_minimum_size = Vector2(0, 38)
+	apply_btn.add_theme_stylebox_override("normal", _style_box(COL_ACCENT, COL_ACCENT, 8, 12, 6, 0))
+	apply_btn.add_theme_color_override("font_color", Color.WHITE)
+	apply_btn.pressed.connect(func() -> void:
+		var host := _server_host_input.text.strip_edges()
+		if host.is_empty():
+			if _server_notice_lbl != null and is_instance_valid(_server_notice_lbl):
+				_server_notice_lbl.text = "Host cannot be empty."
+				_server_notice_lbl.add_theme_color_override("font_color", COL_ERR)
+			return
+		var hp := int(_server_http_port_spin.value)
+		var wp := int(_server_ws_port_spin.value)
+		ProjectSettings.set_setting(SETTING_BIND_HOST, host)
+		ProjectSettings.set_setting(SETTING_HTTP_PORT, hp)
+		ProjectSettings.set_setting(SETTING_WS_PORT, wp)
+		ProjectSettings.save()
+		if _plugin != null and _plugin.has_method("restart_servers"):
+			_plugin.call("restart_servers")
+		_refresh_server_badge()
+		if _server_notice_lbl != null and is_instance_valid(_server_notice_lbl):
+			_server_notice_lbl.text = "Applied and restarted on %s (HTTP:%d, WS:%d)." % [host, hp, wp]
+			_server_notice_lbl.add_theme_color_override("font_color", COL_OK)
+	)
+	body.add_child(apply_btn)
+
+	body.add_child(HSeparator.new())
+	var updater := MCPUpdaterDockRef.new()
+	updater.show_server_settings = false
+	body.add_child(updater)
+
+	_refresh_server_badge()
 
 
 # --- Style Helpers ---

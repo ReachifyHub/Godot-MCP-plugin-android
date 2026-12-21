@@ -113,3 +113,16 @@ func list_tool_definitions(category: String = "") -> Array:
 			continue
 		definitions.append(tool.get_definition())
 	return definitions
+
+
+func list_tool_definitions_for_categories(categories: Array) -> Array:
+	if categories.is_empty():
+		return []
+	var allow_all := categories.has("*")
+	var definitions: Array = []
+	for tool in _tools.values():
+		var cat := str(tool.get_category())
+		if not allow_all and not categories.has(cat):
+			continue
+		definitions.append(tool.get_definition())
+	return definitions

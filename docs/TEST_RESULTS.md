@@ -41,14 +41,18 @@
 17. **Static check (v0.5.0)**: `41` `.gd` files scanned — `0` broken relative preloads, `0` hardcoded `res://addons/godot_mcp_android/` preloads, `0` duplicate `class_name`s, `0` delimiter/string issues, `0` suspicious `Variant :=` inferences, `0` invalid/outdated API calls, `0` undefined local calls.
 18. **Android reliability fixes (v0.5.1)**: Rewrote `grep_tool.gd` (single-file `path`, multi-glob `include`, binary/dir skipping, CRLF trimming, `files_searched`); passed non-null `base_instance` to `Expression.execute()` in `execute_script_tool.gd`; added `modified_time` to `read_file_tool.gd`; checked `debug/file_logging/log_path` + user logs dir in `get_editor_log_tool.gd`; added `_pending_since_ms` + `is_request_stale()` + `_pending_read_key` in `mcp_android_debugger.gd` & `runtime_tools.gd` plus 1.5s frame-poll in AI Chat; removed duplicate manual `Host:` header in `mcp_openai_client.gd`.
 19. **Non-working Android tool removals & final fixes (v0.5.2)**: Removed `close_scene` (`EditorInterface.close_scene()` unavailable on Android) and `capture_editor_screenshot` (unsafe synchronous editor viewport readback on Android Vulkan), removed unsupported C# (`.cs`) handling from `scripts_tools.gd`, added `reload_open_files()` after `_write_script` / `_patch_script`, added `notify_runtime_tile_data_update()` after `TileMapLayer` mutations, added `await RenderingServer.frame_post_draw` + `_frame_capture_busy` guard to `mcp_runtime_probe.gd`, and added Game Embed Mode = Disabled guidance to `android_scene_safety`. Total registered tools: **`161`** (`18` original + `143` ported).
+20. **AI Chat `Tools (0)` fix, DSML sanitizer & unified Server UI (v0.5.3)**:
+    - Fixed `Tools (0)` in AI Chat (`mcp_tool_registry.gd` + `mcp_ai_chat_panel.gd`): `MCPTool.get_definition()` omits `"category"` to stay MCP-spec compliant, so `_get_active_openai_tools()` was filtering out all tools unless `"*"` was selected. Added `list_tool_definitions_for_categories(categories)` using `tool.get_category()` directly.
+    - Added DSML/XML tool-call name sanitizer & leaked-tag stripper in `mcp_openai_client.gd` (recovers clean tool names when OpenAI-compatible proxies like NanoGPT/Qwen leak `< | DSML | invoke name="...">` into `function.name`), plus single-line tool card titles in `mcp_ai_chat_panel.gd`.
+    - Merged server controls (`Start`, `Stop`, `Restart`, live HTTP/WS status, Host/Port settings) and plugin updater into a single **Server & Updates** modal inside the **AI Chat** header bar, and removed the separate left-bottom editor dock (`plugin.gd` now exposes `start_servers()`, `stop_servers()`, `restart_servers()`, `get_server_status()`, and respects manual stop on focus-in).
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.2)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.3)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.2"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.3"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
