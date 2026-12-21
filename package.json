@@ -1,0 +1,16 @@
+{
+  "name": "godot-mcp-android-companion",
+  "private": true,
+  "version": "0.4.0",
+  "type": "module",
+  "description": "Companion web inspector and documentation viewer for the Godot MCP Android v0.4.0 GDScript plugin.",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -33,8 +33,10 @@
 9. **Circular `RefCounted` memory leak (`runtime_tools.gd`)**: Switched `_registry` to `weakref(registry_ref)` so `MCPToolRegistry` can be freed cleanly when the plugin is disabled or reloaded.
 10. **Strict GDScript 4.x typing (`animation_tools.gd`, `gameplay_tools.gd`, `node_ext_tools.gd`, `resources_tools.gd`, `scene_ext_tools.gd`, `scripts_tools.gd`, `mcp_tool.gd`, `mcp_dispatcher.gd`)**: Replaced `:=` on `Variant` expressions (`ClassDB.instantiate`, `ResourceLoader.load`, `dict.get`) with explicit `: Variant =`, replaced `as Vector2`/`Vector2i`/`Color` value casts with explicit typed assignments, and renamed duplicate `out` variables inside `to_json()` match branches.
 11. **Input/setting & shader coercion guards (`gameplay_tools.gd`, `resources_tools.gd`)**: Guarded `ProjectSettings.get_setting(key)` in `get_input_action_events`, validated `directories` is an `Array` in `scaffold_project`, checked `ProjectSettings.has_setting("autoload/" + name)` before unregistering, and added `_coerce_shader_value()` so JSON `{x,y}`, `{x,y,z}`, `{r,g,b,a}`, and hex colors convert cleanly for `set_shader_param`.
+12. **`"tool handler is not bound"` on all 145 ported tools (`mcp_generic_tool.gd`, found on Godot 4.8.0 Android)**: In Godot 4.x, a `Callable` does not retain a strong reference to its bound `RefCounted` object. Every `create_tools()` pack created a local `RefCounted` instance that was freed as soon as `create_tools()` returned, causing `_handler.is_valid()` to return `false` while the original 18 tools still worked. Fixed by storing `var _owner: RefCounted = null` inside `MCPGenericTool` from `p_handler.get_object()` (zero cycles because `MCPRuntimeExtTools` already uses `WeakRef` for `_registry_ref`).
+13. **Duplicate server startup on enable (`plugin.gd`, found on Godot 4.8.0 Android)**: Guarded `_on_focus_restored()` with a `_started` flag so an early `NOTIFICATION_APPLICATION_FOCUS_IN` during `_enter_tree()` (or teardown) cannot trigger a second `_start_servers()` call, and ensured `_start_servers()` calls `.stop()` on existing servers before replacing them.
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — NOT YET RUN)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER FIX)
 
 Run these steps on your Android device after copying `addons/godot_mcp_android/` and enabling the plugin:
 

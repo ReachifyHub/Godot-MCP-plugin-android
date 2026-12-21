@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Godot MCP Android — Plugin Inspector</title>
+    <meta
+      name="description"
+      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.4.0 GDScript editor plugin."
+    />
+    <meta property="og:title" content="Godot MCP Android — Plugin Inspector" />
+    <meta
+      property="og:description"
+      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.4.0 GDScript editor plugin."
+    />
+    <style>
+      :root {
+        --bg: #0f1419;
+        --surface: #171f27;
+        --surface-2: #1f2a34;
+        --border: #2a3946;
+        --text: #e6edf3;
+        --muted: #8ea1b2;
+        --accent: #478cbf;
+        --accent-soft: rgba(71, 140, 191, 0.16);
+        --ok: #3fb950;
+        --warn: #d29922;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--sans);
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+
+      header {
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        padding: 18px 24px;
+      }
+
+      .container {
+        max-width: 1180px;
+        margin: 0 auto;
+      }
+
+      .header-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .brand img {
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+
+      .subtitle {
+        margin: 2px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .version-tag {
+        font-family: var(--mono);
+        font-size: 12px;
+        padding: 4px 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--accent-soft);
+        color: #8cc4f0;
+      }
+
+      main {
+        padding: 24px;
+      }
+
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+
+      .stat {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 14px 16px;
+      }
+
+      .stat-label {
+        font-size: 12px;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .stat-value {
+        font-size: 26px;
+        font-weight: 700;
+        margin-top: 4px;
+      }
+
+      .note {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--accent);
+        border-radius: 8px;
+        padding: 12px 16px;
+        font-size: 13px;
+        color: var(--muted);
+        margin-bottom: 20px;
+      }
+
+      .note strong {
+        color: var(--text);
+      }
+
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 10px;
+        margin-bottom: 18px;
+      }
+
+      .tab {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        padding: 7px 13px;
+        border-radius: 6px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+
+      .tab:hover {
+        color: var(--text);
+        border-color: #3f5568;
+      }
+
+      .tab.active {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+
+      input[type="search"],
+      select {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--text);
+        padding: 8px 12px;
+        border-radius: 6px;
+        font-size: 13px;
+      }
+
+      input[type="search"] {
+        flex: 1;
+        min-width: 220px;
+      }
+
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: top;
+      }
+
+      th {
+        background: var(--surface-2);
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      code {
+        font-family: var(--mono);
+        font-size: 12px;
+        background: rgba(255, 255, 255, 0.06);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+
+      .origin-original {
+        color: var(--ok);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      .origin-ported {
+        color: #8cc4f0;
+        white-space: nowrap;
+      }
+
+      .safety-confirm {
+        color: var(--warn);
+        font-family: var(--mono);
+        font-size: 11px;
+        white-space: nowrap;
+      }
+
+      .doc-view {
+        padding: 20px 24px;
+        white-space: pre-wrap;
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.6;
+        overflow-x: auto;
+        margin: 0;
+        color: #d6e2ec;
+      }
+
+      .snippets {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 12px;
+        padding: 16px;
+      }
+
+      .snippet-card {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 12px;
+      }
+
+      .snippet-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .snippet-card pre {
+        margin: 0;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        overflow-x: auto;
+        color: #d6e2ec;
+      }
+
+      .copy-btn {
+        background: transparent;
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: 5px;
+        padding: 3px 8px;
+        font-size: 11px;
+        cursor: pointer;
+      }
+
+      .copy-btn:hover {
+        border-color: var(--accent);
+      }
+
+      .empty {
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="container header-row">
+        <div class="brand">
+          <img src="/icon.svg" alt="Godot MCP Android" />
+          <div>
+            <h1>Godot MCP Android</h1>
+            <p class="subtitle">Companion web inspector for the Godot 4.8.0 GDScript editor plugin</p>
+          </div>
+        </div>
+        <span class="version-tag" id="versionTag">loading...</span>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="stats" aria-label="Plugin Summary">
+        <div class="stat">
+          <div class="stat-label">Total Tools</div>
+          <div class="stat-value" id="statTotal">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Original Preserved</div>
+          <div class="stat-value" id="statOriginal">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Ported HybridIndie</div>
+          <div class="stat-value" id="statPorted">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Categories</div>
+          <div class="stat-value" id="statCategories">—</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">GDScript Files</div>
+          <div class="stat-value" id="statFiles">—</div>
+        </div>
+      </section>
+
+      <div class="note">
+        <strong>Android Plugin Companion:</strong> The actual MCP servers run inside Godot 4.8.0 on your device
+        (HTTP JSON-RPC on <code>127.0.0.1:8765</code> and WebSocket JSON-RPC on <code>ws://127.0.0.1:8766</code>).
+        Copy <code>addons/godot_mcp_android/</code> into your Godot project to use it.
+      </div>
+
+      <nav class="tabs" id="tabs" aria-label="Views">
+        <button class="tab active" data-tab="tools">Tool Catalog</button>
+        <button class="tab" data-tab="quickstart">Quick Check</button>
+        <button class="tab" data-tab="files">Plugin Files</button>
+        <button class="tab" data-tab="doc:installation">Installation</button>
+        <button class="tab" data-tab="doc:tests">Test Results</button>
+        <button class="tab" data-tab="doc:android">Android Compat</button>
+        <button class="tab" data-tab="doc:unported">Unported Tools</button>
+        <button class="tab" data-tab="doc:readme">README</button>
+      </nav>
+
+      <section id="viewTools">
+        <div class="controls">
+          <input id="searchInput" type="search" placeholder="Search tools by name, category, or description..." />
+          <select id="categorySelect" aria-label="Filter by category">
+            <option value="">All categories</option>
+          </select>
+          <select id="originSelect" aria-label="Filter by origin">
+            <option value="">All origins</option>
+            <option value="original">Original (18)</option>
+            <option value="ported">Ported</option>
+          </select>
+        </div>
+        <div class="panel table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Category</th>
+                <th>Origin</th>
+                <th>Mode</th>
+                <th>Required Args</th>
+                <th>Safety</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody id="toolsBody">
+              <tr><td colspan="7" class="empty">Loading catalog...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="viewQuickstart" hidden>
+        <div class="panel">
+          <div class="snippets">
+            <div class="snippet-card">
+              <div class="snippet-head">
+                <span>HTTP Health Check</span>
+                <button class="copy-btn" data-copy="curl -s http://127.0.0.1:8765/health">Copy</button>
+              </div>
+              <pre>curl -s http://127.0.0.1:8765/health</pre>
+            </div>
+            <div class="snippet-card">
+              <div class="snippet-head">
+                <span>List Tools (HTTP JSON-RPC)</span>
+                <button class="copy-btn" data-copy='curl -s http://127.0.0.1:8765/rpc -H "Content-Type: application/json" -d &#39;{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}&#39;'>Copy</button>
+              </div>
+              <pre>curl -s http://127.0.0.1:8765/rpc \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'</pre>
+            </div>
+            <div class="snippet-card">
+              <div class="snippet-head">
+                <span>Call Tool: create_scene</span>
+                <button class="copy-btn" data-copy='curl -s http://127.0.0.1:8765/rpc -H "Content-Type: application/json" -d &#39;{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_scene","arguments":{"scene_path":"res://test.tscn","root_type":"Node3D"}}}&#39;'>Copy</button>
+              </div>
+              <pre>curl -s http://127.0.0.1:8765/rpc \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_scene","arguments":{"scene_path":"res://test.tscn","root_type":"Node3D"}}}'</pre>
+            </div>
+            <div class="snippet-card">
+              <div class="snippet-head">
+                <span>WebSocket Endpoint</span>
+                <button class="copy-btn" data-copy="ws://127.0.0.1:8766">Copy</button>
+              </div>
+              <pre>ws://127.0.0.1:8766
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping","arguments":{}}}</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="viewFiles" hidden>
+        <div class="panel table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Path</th>
+                <th>Size</th>
+              </tr>
+            </thead>
+            <tbody id="filesBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="viewDoc" hidden>
+        <div class="panel">
+          <pre class="doc-view" id="docContent">Loading...</pre>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const state = { info: null, docCache: {} };
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function formatBytes(bytes) {
+        if (bytes < 1024) return `${bytes} B`;
+        return `${(bytes / 1024).toFixed(1)} KB`;
+      }
+
+      function renderTools() {
+        const tbody = document.getElementById("toolsBody");
+        tbody.innerHTML = "";
+        if (!state.info) return;
+
+        const q = document.getElementById("searchInput").value.trim().toLowerCase();
+        const cat = document.getElementById("categorySelect").value;
+        const origin = document.getElementById("originSelect").value;
+
+        const rows = state.info.tools.filter((t) => {
+          if (cat && t.category !== cat) return false;
+          if (origin === "original" && !t.origin.toLowerCase().includes("original")) return false;
+          if (origin === "ported" && t.origin.toLowerCase().includes("original")) return false;
+          if (!q) return true;
+          return (
+            t.name.toLowerCase().includes(q) ||
+            t.category.toLowerCase().includes(q) ||
+            t.description.toLowerCase().includes(q) ||
+            t.mode.toLowerCase().includes(q)
+          );
+        });
+
+        if (rows.length === 0) {
+          const tr = el("tr");
+          const td = el("td", "empty", "No matching tools found.");
+          td.colSpan = 7;
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        for (const t of rows) {
+          const tr = el("tr");
+
+          const tdName = el("td");
+          tdName.appendChild(el("code", "", t.name));
+          tr.appendChild(tdName);
+
+          const tdCat = el("td");
+          tdCat.appendChild(el("code", "", t.category));
+          tr.appendChild(tdCat);
+
+          const isOriginal = t.origin.toLowerCase().includes("original");
+          tr.appendChild(el("td", isOriginal ? "origin-original" : "origin-ported", t.origin));
+          tr.appendChild(el("td", "", t.mode));
+          tr.appendChild(el("td", "", t.requiredArgs || "—"));
+          tr.appendChild(
+            el("td", t.safety.includes("confirm") ? "safety-confirm" : "", t.safety || "—")
+          );
+          tr.appendChild(el("td", "", t.description));
+          tbody.appendChild(tr);
+        }
+      }
+
+      function renderFiles() {
+        const tbody = document.getElementById("filesBody");
+        tbody.innerHTML = "";
+        if (!state.info) return;
+        for (const f of state.info.files) {
+          const tr = el("tr");
+          const tdPath = el("td");
+          tdPath.appendChild(el("code", "", f.path));
+          tr.appendChild(tdPath);
+          tr.appendChild(el("td", "", formatBytes(f.size)));
+          tbody.appendChild(tr);
+        }
+      }
+
+      async function showDoc(name) {
+        const docContent = document.getElementById("docContent");
+        if (state.docCache[name]) {
+          docContent.textContent = state.docCache[name];
+          return;
+        }
+        docContent.textContent = "Loading...";
+        const res = await fetch(`/api/docs/${encodeURIComponent(name)}`);
+        const data = await res.json();
+        if (!data.ok) {
+          docContent.textContent = data.error || "Failed to load document.";
+          return;
+        }
+        state.docCache[name] = data.content;
+        docContent.textContent = data.content;
+      }
+
+      function switchTab(tabId) {
+        document.querySelectorAll(".tab").forEach((b) => {
+          b.classList.toggle("active", b.dataset.tab === tabId);
+        });
+        document.getElementById("viewTools").hidden = tabId !== "tools";
+        document.getElementById("viewQuickstart").hidden = tabId !== "quickstart";
+        document.getElementById("viewFiles").hidden = tabId !== "files";
+        document.getElementById("viewDoc").hidden = !tabId.startsWith("doc:");
+        if (tabId.startsWith("doc:")) {
+          showDoc(tabId.slice(4));
+        }
+      }
+
+      document.getElementById("tabs").addEventListener("click", (e) => {
+        const btn = e.target.closest(".tab");
+        if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
+      });
+
+      document.getElementById("searchInput").addEventListener("input", renderTools);
+      document.getElementById("categorySelect").addEventListener("change", renderTools);
+      document.getElementById("originSelect").addEventListener("change", renderTools);
+
+      document.body.addEventListener("click", async (e) => {
+        const btn = e.target.closest(".copy-btn");
+        if (!btn) return;
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copy || "");
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1200);
+        } catch {
+          btn.textContent = "Copy failed";
+        }
+      });
+
+      async function boot() {
+        const res = await fetch("/api/info");
+        const data = await res.json();
+        state.info = data;
+
+        document.getElementById("versionTag").textContent = data.plugin.version || "v0.4.0";
+        document.getElementById("statTotal").textContent = String(data.stats.totalTools);
+        document.getElementById("statOriginal").textContent = String(data.stats.originalTools);
+        document.getElementById("statPorted").textContent = String(data.stats.portedTools);
+        document.getElementById("statCategories").textContent = String(data.stats.categories);
+        document.getElementById("statFiles").textContent = String(data.stats.gdFiles);
+
+        const sel = document.getElementById("categorySelect");
+        for (const c of data.categories) {
+          const opt = el("option", "", `${c.name} (${c.count})`);
+          opt.value = c.name;
+          sel.appendChild(opt);
+        }
+
+        renderTools();
+        renderFiles();
+      }
+
+      boot().catch(() => {
+        document.getElementById("versionTag").textContent = "error";
+        document.getElementById("toolsBody").innerHTML =
+          '<tr><td colspan="7" class="empty">Could not load /api/info.</td></tr>';
+      });
+    </script>
+  </body>
+</html>

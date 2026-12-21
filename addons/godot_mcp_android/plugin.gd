@@ -10,6 +10,7 @@ var _http_server: MCPHttpServer
 var _websocket_server: MCPWebSocketServer
 var _updater_dock: MCPUpdaterDock
 var _debugger: MCPAndroidDebuggerRef
+var _started := false
 
 
 func _enter_tree() -> void:
@@ -22,13 +23,16 @@ func _enter_tree() -> void:
 	add_control_to_dock(DOCK_SLOT_LEFT_BL, _updater_dock)
 
 	_start_servers()
+	_started = true
 	set_process(true)
 
 
 func _start_servers() -> void:
 	if _http_server != null:
+		_http_server.stop()
 		_http_server = null
 	if _websocket_server != null:
+		_websocket_server.stop()
 		_websocket_server = null
 
 	_http_server = MCPHttpServer.new(get_editor_interface(), _debugger, self)
@@ -51,6 +55,8 @@ func _on_settings_changed(_host: String, _http_port: int, _ws_port: int) -> void
 
 
 func _on_focus_restored() -> void:
+	if not _started:
+		return
 	var http_ok := _http_server != null and _http_server.is_listening()
 	var ws_ok := _websocket_server != null and _websocket_server.is_listening()
 	if not http_ok or not ws_ok:
@@ -68,6 +74,7 @@ func _restart_servers() -> void:
 
 
 func _exit_tree() -> void:
+	_started = false
 	set_process(false)
 	if _updater_dock != null:
 		remove_control_from_docks(_updater_dock)

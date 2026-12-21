@@ -9,6 +9,7 @@ var _description: String
 var _schema: Dictionary
 var _category: String
 var _handler: Callable
+var _owner: RefCounted = null
 
 
 func _init(
@@ -24,6 +25,10 @@ func _init(
 	_description = p_description
 	_schema = p_schema
 	_handler = p_handler
+	if p_handler.is_valid():
+		var obj := p_handler.get_object()
+		if obj is RefCounted:
+			_owner = obj as RefCounted
 	_category = p_category
 
 
