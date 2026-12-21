@@ -731,6 +731,17 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 			res_dict = {"ok": false, "error": arg_error}
 		else:
 			res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
+			var wait_start := Time.get_ticks_msec()
+			while (
+				not _cancel_requested
+				and bool(res_dict.get("ok", false))
+				and res_dict.has("ready")
+				and not bool(res_dict.get("ready", true))
+				and str(res_dict.get("reason", "")).ends_with("_pending")
+				and (Time.get_ticks_msec() - wait_start) < 1500
+			):
+				await get_tree().process_frame
+				res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
 
 		var ok: bool = bool(res_dict["ok"]) if res_dict.has("ok") else not res_dict.has("error")
 		var res_str := JSON.stringify(res_dict)

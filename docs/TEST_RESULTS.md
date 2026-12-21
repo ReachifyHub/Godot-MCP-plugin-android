@@ -1,4 +1,4 @@
-# Test Results — Godot MCP Android (v0.4.0)
+# Test Results — Godot MCP Android (v0.5.2)
 
 > **Important honesty notice**: This build container does **not** have a Godot binary (`which godot` / `which godot4` → `NOT FOUND`) and does not run the Android OS. Therefore, **no live Godot 4.8.0 Android editor runtime execution or live HTTP/WS calls against Godot were executed in this environment**. All automated checks below are static/structural checks run directly against the source files. Live device verification checklist is included at the bottom.
 
@@ -39,15 +39,17 @@
 15. **Shared in-process `MCPDispatcher` (`plugin.gd`, `mcp_http_server.gd`, `mcp_websocket_server.gd`, `mcp_dispatcher.gd`)**: Instantiated a single `MCPDispatcher` shared across HTTP (`8765`), WebSocket (`8766`), and the new **AI Chat** tab to reduce Android editor RAM usage and eliminate localhost round-trips for built-in chat.
 16. **Built-in OpenAI-compatible AI Chat (`scripts/ai/mcp_openai_client.gd`, `mcp_ai_store.gd`, `mcp_ai_chat_panel.gd`)**: Pure GDScript `HTTPClient` + `TLSOptions.client()` SSE token streaming (plus automatic JSON fallback, `reasoning_content` support, streaming `tool_calls` assembly, and `GET /models`), full-screen Main Screen `AI Chat` tab with `DisplayServer.virtual_keyboard_get_height()` padding, smart tool-category presets, editable markdown skills (`user://godot_mcp_ai/skills/` and `res://.mcp_skills/`), persistent chats, and API keys isolated in `user://`.
 17. **Static check (v0.5.0)**: `41` `.gd` files scanned — `0` broken relative preloads, `0` hardcoded `res://addons/godot_mcp_android/` preloads, `0` duplicate `class_name`s, `0` delimiter/string issues, `0` suspicious `Variant :=` inferences, `0` invalid/outdated API calls, `0` undefined local calls.
+18. **Android reliability fixes (v0.5.1)**: Rewrote `grep_tool.gd` (single-file `path`, multi-glob `include`, binary/dir skipping, CRLF trimming, `files_searched`); passed non-null `base_instance` to `Expression.execute()` in `execute_script_tool.gd`; added `modified_time` to `read_file_tool.gd`; checked `debug/file_logging/log_path` + user logs dir in `get_editor_log_tool.gd`; added `_pending_since_ms` + `is_request_stale()` + `_pending_read_key` in `mcp_android_debugger.gd` & `runtime_tools.gd` plus 1.5s frame-poll in AI Chat; removed duplicate manual `Host:` header in `mcp_openai_client.gd`.
+19. **Non-working Android tool removals & final fixes (v0.5.2)**: Removed `close_scene` (`EditorInterface.close_scene()` unavailable on Android) and `capture_editor_screenshot` (unsafe synchronous editor viewport readback on Android Vulkan), removed unsupported C# (`.cs`) handling from `scripts_tools.gd`, added `reload_open_files()` after `_write_script` / `_patch_script`, added `notify_runtime_tile_data_update()` after `TileMapLayer` mutations, added `await RenderingServer.frame_post_draw` + `_frame_capture_busy` guard to `mcp_runtime_probe.gd`, and added Game Embed Mode = Disabled guidance to `android_scene_safety`. Total registered tools: **`161`** (`18` original + `143` ported).
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.0)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.2)
 
-Run these steps on your Android device after copying `addons/godot_mcp_android/` and enabling the plugin:
+Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.4.0"`.
-4. **Tool Count & Filter**: `tools/list` returns `163` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.2"`.
+4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
    - Scene/Node: `create_scene`, `compose_node`, `duplicate_node`, `connect_signal`, `undo`, `redo`, `delete_node` (verify rejected without `confirm: true`, accepted with `confirm: true`).

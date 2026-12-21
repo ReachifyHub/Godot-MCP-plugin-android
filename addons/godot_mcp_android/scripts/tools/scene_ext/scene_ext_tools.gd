@@ -30,12 +30,6 @@ static func create_tools(ei: EditorInterface) -> Array[MCPTool]:
 		"additionalProperties": false,
 	}, pack._open_scene, "scene_edit"))
 
-	tools.append(GenericTool.new(ei, "close_scene", "Close the currently active scene tab.", {
-		"type": "object",
-		"properties": {},
-		"additionalProperties": false,
-	}, pack._close_scene, "scene_edit"))
-
 	tools.append(GenericTool.new(ei, "reload_scene", "Reload the specified (or currently active) scene from disk.", {
 		"type": "object",
 		"properties": {"scene_path": {"type": "string", "description": "Optional scene path; defaults to active scene."}},
@@ -189,13 +183,6 @@ func _open_scene(args: Dictionary) -> Dictionary:
 		return _err("Scene not found: %s" % scene_path)
 	_ei.open_scene_from_path(scene_path)
 	return {"ok": true, "scene_path": scene_path}
-
-
-func _close_scene(_args: Dictionary) -> Dictionary:
-	if _ei.has_method("close_scene"):
-		var err: int = int(_ei.call("close_scene"))
-		return {"ok": err == OK, "error": error_string(err)}
-	return _err("EditorInterface.close_scene() is unavailable in this Godot version.")
 
 
 func _reload_scene(args: Dictionary) -> Dictionary:

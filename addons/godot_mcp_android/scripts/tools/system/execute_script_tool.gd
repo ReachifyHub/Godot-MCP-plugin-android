@@ -35,13 +35,14 @@ func execute(arguments: Dictionary) -> Dictionary:
 	if editor_interface != null:
 		scene_root = editor_interface.get_edited_scene_root()
 
-	var result = expression.execute([
+	var base_instance: Object = editor_interface if editor_interface != null else self
+	var result: Variant = expression.execute([
 		editor_interface,
 		scene_root,
 		func(x): print(x),
 		func(x): push_error(x),
 		func(x): push_warning(x),
-	], null, true)
+	], base_instance, true)
 
 	if expression.has_execute_failed():
 		return tool_error("runtime error: %s" % expression.get_error_text())

@@ -29,9 +29,11 @@ func execute(arguments: Dictionary) -> Dictionary:
 
 	var log_path := _find_latest_log_path()
 	if log_path == "":
+		var file_log_enabled := bool(ProjectSettings.get_setting("debug/file_logging/enable_file_logging", false))
 		return {
 			"ok": false,
-			"error": "no Godot log file found under user://logs",
+			"error": "No Godot log file found. File logging is %s on this Android project. Enable Project Settings -> Debug -> File Logging -> Enable File Logging, or use get_game_output / validate_gdscript." % ("enabled (no file written yet)" if file_log_enabled else "disabled"),
+			"file_logging_enabled": file_log_enabled,
 			"user_data_dir": OS.get_user_data_dir(),
 		}
 
@@ -55,22 +57,30 @@ func execute(arguments: Dictionary) -> Dictionary:
 
 
 func _find_latest_log_path() -> String:
-	var logs_dir := "user://logs"
-	var dir := DirAccess.open(logs_dir)
-	if dir == null:
-		return ""
+	var configured := String(ProjectSettings.get_setting("debug/file_logging/log_path", "")).strip_edges()
+	if not configured.is_empty() and FileAccess.file_exists(configured):
+		return configured
+
+	var candidates: Array[String] = ["user://logs"]
+	var abs_logs := OS.get_user_data_dir().path_join("logs")
+	if not abs_logs.is_empty():
+		candidates.append(abs_logs)
 
 	var latest_path := ""
 	var latest_modified := 0
-	dir.list_dir_begin()
-	var name := dir.get_next()
-	while name != "":
-		if not dir.current_is_dir() and name.get_extension().to_lower() == "log":
-			var path := logs_dir.path_join(name)
-			var modified := FileAccess.get_modified_time(path)
-			if modified >= latest_modified:
-				latest_modified = modified
-				latest_path = path
-		name = dir.get_next()
-	dir.list_dir_end()
+	for logs_dir in candidates:
+		var dir := DirAccess.open(logs_dir)
+		if dir == null:
+			continue
+		dir.list_dir_begin()
+		var name := dir.get_next()
+		while name != "":
+			if not dir.current_is_dir() and name.get_extension().to_lower() == "log":
+				var path := logs_dir.path_join(name)
+				var modified := FileAccess.get_modified_time(path)
+				if modified >= latest_modified:
+					latest_modified = modified
+					latest_path = path
+			name = dir.get_next()
+		dir.list_dir_end()
 	return latest_path

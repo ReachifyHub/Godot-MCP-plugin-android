@@ -12,23 +12,22 @@ static func create_tools(ei: EditorInterface) -> Array[MCPTool]:
 	var p := MCPScriptsExtTools.new(ei)
 	var tools: Array[MCPTool] = []
 
-	tools.append(GenericTool.new(ei, "list_scripts", "List all .gd (or .cs) scripts inside a project directory.", {
+	tools.append(GenericTool.new(ei, "list_scripts", "List all GDScript (.gd) files inside a project directory.", {
 		"type": "object",
 		"properties": {
 			"directory": {"type": "string", "description": "Defaults to res://."},
-			"language": {"type": "string", "description": "'gd' or 'cs'. Defaults to 'gd'."},
 		},
 		"additionalProperties": false,
 	}, p._list_scripts, "scripts"))
 
-	tools.append(GenericTool.new(ei, "read_script", "Read a .gd or .cs script file from the project.", {
+	tools.append(GenericTool.new(ei, "read_script", "Read a GDScript (.gd) file from the project.", {
 		"type": "object",
 		"properties": {"script_path": {"type": "string"}},
 		"required": ["script_path"],
 		"additionalProperties": false,
 	}, p._read_script, "scripts"))
 
-	tools.append(GenericTool.new(ei, "write_script", "Create or overwrite a .gd or .cs script inside res:// and refresh filesystem.", {
+	tools.append(GenericTool.new(ei, "write_script", "Create or overwrite a GDScript (.gd) file inside res:// and refresh filesystem.", {
 		"type": "object",
 		"properties": {
 			"script_path": {"type": "string"},
@@ -100,14 +99,10 @@ func _list_scripts(args: Dictionary) -> Dictionary:
 	var path_err := MCPPathsRef.res_path_error(dir_path)
 	if not path_err.is_empty():
 		return _err(path_err)
-	var lang := str(args.get("language", "gd"))
-	if lang != "gd" and lang != "cs":
-		return _err("language must be 'gd' or 'cs'.")
-	var ext := ".%s" % lang
 	var scripts: Array[String] = []
-	_collect(dir_path, ext, scripts)
+	_collect(dir_path, ".gd", scripts)
 	scripts.sort()
-	return {"ok": true, "directory": dir_path, "language": lang, "scripts": scripts, "count": scripts.size()}
+	return {"ok": true, "directory": dir_path, "language": "gd", "scripts": scripts, "count": scripts.size()}
 
 
 func _collect(dir_path: String, ext: String, out: Array[String]) -> void:
@@ -132,8 +127,8 @@ func _read_script(args: Dictionary) -> Dictionary:
 	var path_err := MCPPathsRef.res_path_error(path)
 	if not path_err.is_empty():
 		return _err(path_err)
-	if not path.ends_with(".gd") and not path.ends_with(".cs"):
-		return _err("script_path must end with .gd or .cs")
+	if not path.ends_with(".gd"):
+		return _err("Only GDScript (.gd) is supported on Godot Android (C#/.NET is unavailable).")
 	if not FileAccess.file_exists(path):
 		return _err("Script not found: %s" % path)
 	return {"ok": true, "script_path": path, "content": FileAccess.get_file_as_string(path)}
@@ -144,8 +139,8 @@ func _write_script(args: Dictionary) -> Dictionary:
 	var path_err := MCPPathsRef.res_path_error(path)
 	if not path_err.is_empty():
 		return _err(path_err)
-	if not path.ends_with(".gd") and not path.ends_with(".cs"):
-		return _err("script_path must end with .gd or .cs")
+	if not path.ends_with(".gd"):
+		return _err("Only GDScript (.gd) is supported on Godot Android (C#/.NET is unavailable).")
 	var content := str(args.get("content", ""))
 	var existed := FileAccess.file_exists(path)
 	var parent_abs := ProjectSettings.globalize_path(path.get_base_dir())
@@ -159,6 +154,9 @@ func _write_script(args: Dictionary) -> Dictionary:
 	file.store_string(content)
 	file.close()
 	_ei.get_resource_filesystem().update_file(path)
+	var se := _ei.get_script_editor()
+	if se != null and se.has_method("reload_open_files"):
+		se.call("reload_open_files")
 	return {"ok": true, "script_path": path, "created": not existed, "overwrote": existed}
 
 
@@ -195,6 +193,9 @@ func _patch_script(args: Dictionary) -> Dictionary:
 	file.store_string(content)
 	file.close()
 	_ei.get_resource_filesystem().update_file(path)
+	var se := _ei.get_script_editor()
+	if se != null and se.has_method("reload_open_files"):
+		se.call("reload_open_files")
 	return {"ok": true, "script_path": path, "replacements": count}
 
 

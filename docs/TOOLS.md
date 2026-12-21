@@ -1,6 +1,6 @@
-# Godot MCP Android — Complete Tool Catalog (v0.4.0)
+# Godot MCP Android — Complete Tool Catalog (v0.5.2)
 
-Total registered tools: **163** across **31** categories (**18** preserved original tools + **145** ported HybridIndie tools).
+Total registered tools: **161** across **31** categories (**18** preserved original tools + **143** ported HybridIndie tools).
 
 All tools are exposed over both transports:
 - **HTTP JSON-RPC**: `http://127.0.0.1:8765/` and `http://127.0.0.1:8765/rpc` (`GET /health` for liveness)
@@ -29,7 +29,7 @@ All tools are exposed over both transports:
 | `core` | 4 |
 | `debugger` | 10 |
 | `diagnostics` | 4 |
-| `editor` | 2 |
+| `editor` | 1 |
 | `export` | 1 |
 | `filesystem` | 5 |
 | `input` | 7 |
@@ -45,7 +45,7 @@ All tools are exposed over both transports:
 | `runtime` | 10 |
 | `scene` | 6 |
 | `scene_3d` | 4 |
-| `scene_edit` | 18 |
+| `scene_edit` | 17 |
 | `scripts` | 7 |
 | `shader` | 5 |
 | `system` | 2 |
@@ -139,11 +139,10 @@ All tools are exposed over both transports:
 | `scan_filesystem` | Original | Direct Android | — | — | Ask the Godot editor resource filesystem to rescan project files. |
 | `validate_resource` | Original | Direct Android | `path` | — | Validate that a project resource exists, loads, and has valid external resource references. |
 
-## Category: `editor` (2)
+## Category: `editor` (1)
 
 | Tool | Origin | Mode | Required Args | Safety | Description |
 |---|---|---|---|---|---|
-| `capture_editor_screenshot` | Ported | Adapted | — | — | Capture the editor viewport as base64 PNG (Android-safe poll/readback). |
 | `get_project_info` | Original | Direct Android | — | — | Return basic information about the current Godot project and editor context. |
 
 ## Category: `export` (1)
@@ -297,13 +296,12 @@ All tools are exposed over both transports:
 | `setup_environment` | Ported | Direct Android | `parent_path` | — | Add a WorldEnvironment with a default Environment resource. |
 | `setup_lighting` | Ported | Direct Android | `parent_path` | — | Add a DirectionalLight3D, OmniLight3D, or SpotLight3D. |
 
-## Category: `scene_edit` (18)
+## Category: `scene_edit` (17)
 
 | Tool | Origin | Mode | Required Args | Safety | Description |
 |---|---|---|---|---|---|
 | `add_to_group` | Ported | Direct Android | `node_path`, `group` | — | Add a node to a persistent scene group. |
 | `attach_script` | Ported | Direct Android | `node_path`, `script_path` | — | Attach a script resource to a node in the edited scene. |
-| `close_scene` | Ported | Direct Android | — | — | Close the currently active scene tab. |
 | `connect_signal` | Ported | Direct Android | `source_path`, `signal_name`, `target_path`, `method_name` | — | Persistently connect a signal from source_path to target_path.method_name. |
 | `create_scene` | Ported | Direct Android | `scene_path`, `root_type` | — | Create a new .tscn/.scn scene file with the given root node type and open it. |
 | `delete_node` | Ported | Direct Android | `node_path`, `confirm` | `confirm: true` | Delete a non-root node from the edited scene (requires confirm=true). |
@@ -326,11 +324,11 @@ All tools are exposed over both transports:
 |---|---|---|---|---|---|
 | `get_scan_state` | Ported | Direct Android | — | — | Check whether the Godot editor resource filesystem is currently scanning. |
 | `get_script_for_node` | Ported | Direct Android | — | — | Read the script path and content attached to a scene node. |
-| `list_scripts` | Ported | Direct Android | — | — | List all .gd (or .cs) scripts inside a project directory. |
-| `patch_script` | Ported | Direct Android | `script_path`, `old_text`, `new_text` | — | Find and replace exact text inside a .gd script. |
-| `read_script` | Ported | Direct Android | `script_path` | — | Read a .gd or .cs script file from the project. |
+| `list_scripts` | Ported | Direct Android | — | — | List all .gd scripts inside a project directory. |
+| `patch_script` | Ported | Direct Android | `script_path`, `old_text`, `new_text` | — | Find and replace exact text inside a .gd script and reload open tabs. |
+| `read_script` | Ported | Direct Android | `script_path` | — | Read a .gd script file from the project. |
 | `validate_gdscript` | Ported | Adapted | — | — | Parse/compile-check GDScript source or file in-process without running a subprocess. |
-| `write_script` | Ported | Direct Android | `script_path`, `content` | — | Create or overwrite a .gd or .cs script inside res:// and refresh filesystem. |
+| `write_script` | Ported | Direct Android | `script_path`, `content` | — | Create or overwrite a .gd script inside res://, refresh filesystem, and reload open tabs. |
 
 ## Category: `shader` (5)
 

@@ -28,6 +28,8 @@ var _pending_perf_request := ""
 var _pending_read_request := ""
 var _pending_ui_request := ""
 var _pending_eval_request := ""
+var _pending_read_key := ""
+var _pending_since_ms: Dictionary = {}
 var _last_stack_frames: Array = []
 var _last_frame_vars: Dictionary = {}
 var _is_breaked := false
@@ -167,8 +169,15 @@ func send_to_probe(message: String, data: Array = []) -> bool:
 	return true
 
 
+func is_request_stale(kind: String, max_age_ms: int = 1500) -> bool:
+	if not _pending_since_ms.has(kind):
+		return true
+	return (Time.get_ticks_msec() - int(_pending_since_ms[kind])) >= max_age_ms
+
+
 func request_scene_tree(request_id: String) -> bool:
 	_pending_scene_tree_request = request_id
+	_pending_since_ms["scene_tree"] = Time.get_ticks_msec()
 	_scene_tree = null
 	return send_to_probe("godot_mcp:get_scene_tree", [{"request_id": request_id}])
 
@@ -183,6 +192,7 @@ func get_pending_scene_tree_request() -> String:
 
 func begin_frame_request(request_id: String) -> void:
 	_pending_frame_request = request_id
+	_pending_since_ms["frame"] = Time.get_ticks_msec()
 	_game_frame = null
 
 
@@ -196,6 +206,7 @@ func get_game_frame() -> Variant:
 
 func request_performance(request_id: String) -> bool:
 	_pending_perf_request = request_id
+	_pending_since_ms["perf"] = Time.get_ticks_msec()
 	_performance = null
 	return send_to_probe("godot_mcp:get_performance", [{"request_id": request_id}])
 
@@ -210,12 +221,18 @@ func get_pending_perf_request() -> String:
 
 func request_read_property(request_id: String, node_path: String, property_name: String) -> bool:
 	_pending_read_request = request_id
+	_pending_read_key = node_path + "|" + property_name
+	_pending_since_ms["read"] = Time.get_ticks_msec()
 	_read_property = null
 	return send_to_probe("godot_mcp:read_property", [{
 		"request_id": request_id,
 		"node_path": node_path,
 		"property": property_name,
 	}])
+
+
+func get_pending_read_key() -> String:
+	return _pending_read_key
 
 
 func get_read_property() -> Variant:
@@ -232,6 +249,7 @@ func get_property_samples() -> Variant:
 
 func request_ui_elements(request_id: String) -> bool:
 	_pending_ui_request = request_id
+	_pending_since_ms["ui"] = Time.get_ticks_msec()
 	_ui_elements = null
 	return send_to_probe("godot_mcp:find_ui", [{"request_id": request_id}])
 

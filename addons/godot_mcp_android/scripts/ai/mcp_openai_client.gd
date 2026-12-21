@@ -125,11 +125,8 @@ func _start_request(
 	_req_body = body
 
 	var headers := PackedStringArray()
-	var host_header := _host
-	if (_use_tls and _port != 443) or (not _use_tls and _port != 80):
-		host_header = "%s:%d" % [_host, _port]
-	headers.append("Host: %s" % host_header)
-	headers.append("User-Agent: Godot-MCP-Android/0.4.0")
+	# Note: Godot 4 HTTPClient.request() adds the Host header automatically; duplicating it breaks strict CDNs/proxies.
+	headers.append("User-Agent: Godot-MCP-Android/0.5.2")
 	headers.append("Accept: %s" % ("text/event-stream, application/json" if accept_sse else "application/json"))
 	headers.append("Accept-Encoding: identity")
 	headers.append("Connection: close")
@@ -374,6 +371,8 @@ func _merge_tool_call_deltas(tc_array: Array) -> void:
 			var fn_args: Variant = fn_delta.get("arguments", null)
 			if typeof(fn_args) == TYPE_STRING:
 				fn_entry["arguments"] = str(fn_entry["arguments"]) + str(fn_args)
+			elif typeof(fn_args) == TYPE_DICTIONARY:
+				fn_entry["arguments"] = JSON.stringify(fn_args)
 			entry["function"] = fn_entry
 		_tool_calls_by_index[idx] = entry
 

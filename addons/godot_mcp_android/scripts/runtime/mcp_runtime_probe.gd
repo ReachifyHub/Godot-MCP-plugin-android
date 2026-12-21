@@ -19,6 +19,7 @@ var _recorded_events: Array[Dictionary] = []
 var _output_ring: Array[Dictionary] = []
 var _output_seq := 0
 var _frame_request_id := ""
+var _frame_capture_busy := false
 var _force_break_pending := false
 
 
@@ -47,7 +48,7 @@ func _process(_delta: float) -> void:
 				"property": _monitor_property,
 				"samples": _monitor_samples,
 			}])
-	if not _frame_request_id.is_empty():
+	if not _frame_request_id.is_empty() and not _frame_capture_busy:
 		var req_id := _frame_request_id
 		_frame_request_id = ""
 		_send_viewport_frame(req_id)
@@ -220,14 +221,18 @@ func _collect_perf_monitors() -> Dictionary:
 
 
 func _send_viewport_frame(request_id: String) -> void:
+	_frame_capture_busy = true
+	await RenderingServer.frame_post_draw
 	var vp := get_viewport()
 	if vp == null or vp.get_texture() == null:
+		_frame_capture_busy = false
 		EngineDebugger.send_message("godot_mcp:game_frame", [{
 			"request_id": request_id,
 			"error": "viewport texture unavailable",
 		}])
 		return
 	var img := vp.get_texture().get_image()
+	_frame_capture_busy = false
 	if img == null or img.is_empty():
 		EngineDebugger.send_message("godot_mcp:game_frame", [{
 			"request_id": request_id,

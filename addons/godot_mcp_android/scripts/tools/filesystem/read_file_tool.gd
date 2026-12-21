@@ -54,5 +54,6 @@ func execute(arguments: Dictionary) -> Dictionary:
 		"text": bytes.get_string_from_utf8(),
 		"bytes_read": bytes_to_read,
 		"total_bytes": total_size,
+		"modified_time": FileAccess.get_modified_time(resource_path),
 		"truncated": total_size > bytes_to_read,
 	}

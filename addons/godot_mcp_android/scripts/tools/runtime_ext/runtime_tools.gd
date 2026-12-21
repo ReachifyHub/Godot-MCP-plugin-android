@@ -47,10 +47,6 @@ static func create_tools(
 		"type": "object", "properties": {}, "additionalProperties": false,
 	}, p._get_editor_performance, "profiling"))
 
-	t.append(GenericTool.new(ei, "capture_editor_screenshot", "Capture the editor viewport as base64 PNG (Android-safe poll/readback).", {
-		"type": "object", "properties": {}, "additionalProperties": false,
-	}, p._capture_editor_screenshot, "editor"))
-
 	t.append(GenericTool.new(ei, "get_export_info", "Read export preset summary from export_presets.cfg without running desktop export CLI.", {
 		"type": "object", "properties": {}, "additionalProperties": false,
 	}, p._get_export_info, "export"))
@@ -322,25 +318,6 @@ func _get_editor_performance(_args: Dictionary) -> Dictionary:
 	return {"ok": true, "monitors": monitors}
 
 
-func _capture_editor_screenshot(_args: Dictionary) -> Dictionary:
-	var base := _ei.get_base_control()
-	if base == null or base.get_viewport() == null:
-		return _err("Editor viewport is unavailable.")
-	var tex := base.get_viewport().get_texture()
-	if tex == null:
-		return _err("Editor viewport texture is unavailable (editor may not be rendering).")
-	var img := tex.get_image()
-	if img == null or img.is_empty():
-		return _err("Failed to read editor viewport image.")
-	return {
-		"ok": true,
-		"format": "png",
-		"width": img.get_width(),
-		"height": img.get_height(),
-		"base64": Marshalls.raw_to_base64(img.save_png_to_buffer()),
-	}
-
-
 func _get_export_info(_args: Dictionary) -> Dictionary:
 	var presets: Array = []
 	if FileAccess.file_exists("res://export_presets.cfg"):
@@ -433,9 +410,9 @@ func _get_game_scene_tree(args: Dictionary) -> Dictionary:
 	var cached: Variant = _dbg.get_cached_scene_tree()
 	if cached is Dictionary and str((cached as Dictionary).get("request_id", "")) == req_id:
 		return {"ok": true, "ready": true, "tree": (cached as Dictionary).get("tree")}
-	if _dbg.get_pending_scene_tree_request() != req_id:
+	if _dbg.get_pending_scene_tree_request() != req_id or _dbg.is_request_stale("scene_tree"):
 		_dbg.request_scene_tree(req_id)
-	return {"ok": true, "ready": false, "reason": "scene_tree_pending"}
+	return {"ok": true, "ready": false, "reason": "scene_tree_pending", "hint": "Probe request sent; call again in a moment."}
 
 
 func _capture_game_screenshot(args: Dictionary) -> Dictionary:
@@ -449,10 +426,10 @@ func _capture_game_screenshot(args: Dictionary) -> Dictionary:
 		out["ok"] = not out.has("error")
 		out["ready"] = true
 		return out
-	if _dbg.get_pending_frame_request() != req_id:
+	if _dbg.get_pending_frame_request() != req_id or _dbg.is_request_stale("frame"):
 		_dbg.begin_frame_request(req_id)
 		_dbg.send_to_probe("godot_mcp:capture_frame", [{"request_id": req_id}])
-	return {"ok": true, "ready": false, "reason": "capture_pending"}
+	return {"ok": true, "ready": false, "reason": "capture_pending", "hint": "Frame capture requested; call again in a moment."}
 
 
 func _get_game_output(args: Dictionary) -> Dictionary:
@@ -479,9 +456,9 @@ func _get_performance_monitors(args: Dictionary) -> Dictionary:
 	var cached: Variant = _dbg.get_performance()
 	if cached is Dictionary and str((cached as Dictionary).get("request_id", "")) == req_id:
 		return {"ok": true, "ready": true, "monitors": (cached as Dictionary).get("monitors", {})}
-	if _dbg.get_pending_perf_request() != req_id:
+	if _dbg.get_pending_perf_request() != req_id or _dbg.is_request_stale("perf"):
 		_dbg.request_performance(req_id)
-	return {"ok": true, "ready": false, "reason": "probe_pending"}
+	return {"ok": true, "ready": false, "reason": "probe_pending", "hint": "Performance request sent; call again in a moment."}
 
 
 func _simulate_key(args: Dictionary) -> Dictionary:
@@ -538,13 +515,16 @@ func _read_property(args: Dictionary) -> Dictionary:
 	var g := _require_probe()
 	if not bool(g.get("ok", false)):
 		return g
+	var node_path := str(args.get("node_path", "."))
+	var prop_name := str(args.get("property", ""))
+	var req_key := node_path + "|" + prop_name
 	var req_id := str(args.get("request_id", "read_prop"))
 	var cached: Variant = _dbg.get_read_property()
-	if cached is Dictionary and str((cached as Dictionary).get("request_id", "")) == req_id:
+	if _dbg.get_pending_read_key() == req_key and cached is Dictionary and str((cached as Dictionary).get("request_id", "")) == req_id:
 		return {"ok": true, "ready": true, "reply": cached}
-	if _dbg.get_pending_read_request() != req_id:
-		_dbg.request_read_property(req_id, str(args.get("node_path", ".")), str(args.get("property", "")))
-	return {"ok": true, "ready": false, "reason": "read_pending"}
+	if _dbg.get_pending_read_request() != req_id or _dbg.get_pending_read_key() != req_key or _dbg.is_request_stale("read"):
+		_dbg.request_read_property(req_id, node_path, prop_name)
+	return {"ok": true, "ready": false, "reason": "read_pending", "hint": "Property read sent; call again in a moment."}
 
 
 func _monitor_property(args: Dictionary) -> Dictionary:
@@ -570,9 +550,9 @@ func _find_ui_elements(args: Dictionary) -> Dictionary:
 	var cached: Variant = _dbg.get_ui_elements()
 	if cached is Dictionary and str((cached as Dictionary).get("request_id", "")) == req_id:
 		return {"ok": true, "ready": true, "elements": (cached as Dictionary).get("elements", [])}
-	if _dbg.get_pending_ui_request() != req_id:
+	if _dbg.get_pending_ui_request() != req_id or _dbg.is_request_stale("ui"):
 		_dbg.request_ui_elements(req_id)
-	return {"ok": true, "ready": false, "reason": "ui_pending"}
+	return {"ok": true, "ready": false, "reason": "ui_pending", "hint": "UI scan sent; call again in a moment."}
 
 
 func _record_input(_args: Dictionary) -> Dictionary:

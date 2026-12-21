@@ -683,7 +683,9 @@ func _tilemap_set_cell(args: Dictionary) -> Dictionary:
 		return _err("node_path must be a TileMapLayer.")
 	var coords: Vector2i = Coerce.from_json(args.get("coords"), TYPE_VECTOR2I)
 	var atlas: Vector2i = Coerce.from_json(args.get("atlas_coords"), TYPE_VECTOR2I)
-	(node as TileMapLayer).set_cell(coords, int(args.get("source_id", 0)), atlas, int(args.get("alternative_tile", 0)))
+	var layer := node as TileMapLayer
+	layer.set_cell(coords, int(args.get("source_id", 0)), atlas, int(args.get("alternative_tile", 0)))
+	layer.notify_runtime_tile_data_update()
 	return {"ok": true, "coords": Coerce.to_json(coords)}
 
 
@@ -714,6 +716,7 @@ func _tilemap_fill_rect(args: Dictionary) -> Dictionary:
 		for x in range(origin.x, origin.x + maxi(0, size.x)):
 			layer.set_cell(Vector2i(x, y), src, atlas, 0)
 			count += 1
+	layer.notify_runtime_tile_data_update()
 	return {"ok": true, "filled": count}
 
 
@@ -730,7 +733,9 @@ func _tilemap_clear(args: Dictionary) -> Dictionary:
 	var node := _resolve(str(args.get("node_path", "")))
 	if not (node is TileMapLayer):
 		return _err("node_path must be a TileMapLayer.")
-	(node as TileMapLayer).clear()
+	var layer := node as TileMapLayer
+	layer.clear()
+	layer.notify_runtime_tile_data_update()
 	return {"ok": true, "cleared": true}
 
 

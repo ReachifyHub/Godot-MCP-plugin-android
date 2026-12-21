@@ -40,7 +40,7 @@ const TOOL_PRESETS := {
 		"categories": ["core", "runtime", "input", "input_map", "profiling", "debugger", "diagnostics"],
 	},
 	"all": {
-		"label": "All 163 Tools",
+		"label": "All 161 Tools",
 		"categories": ["*"],
 	},
 	"chat_only": {
@@ -56,7 +56,7 @@ const DEFAULT_SKILLS := {
 	},
 	"android_scene_safety": {
 		"title": "Android Scene Safety",
-		"body": "When working inside Godot 4.8 on Android:\n- Never call `save_scene`, `save_all_scenes`, or `reload_scene` while a game is actively playing — call `stop_scene` first to avoid Android editor crashes.\n- Keep scenes modular and small to avoid Android Low-Memory Killer spikes during saves.\n- Verify scene mutations with `get_scene_tree` after saving, and keep `owner` set on every added node.\n- Do not overwrite `.tscn` files with `write_file` while the same scene is actively open unless you reload it carefully.",
+		"body": "When working inside Godot 4.8 on Android:\n- Never call `save_scene`, `save_all_scenes`, or `reload_scene` while a game is actively playing — call `stop_scene` first to avoid Android editor crashes.\n- Set Game Embed Mode to Disabled in Editor Settings when playtesting on Android.\n- Keep scenes modular and small to avoid Android Low-Memory Killer spikes during saves.\n- Verify scene mutations with `get_scene_tree` after saving, and keep `owner` set on every added node.\n- Do not overwrite `.tscn` files with `write_file` while the same scene is actively open unless you reload it carefully.",
 	},
 	"mobile_performance": {
 		"title": "Mobile Compatibility Perf",
