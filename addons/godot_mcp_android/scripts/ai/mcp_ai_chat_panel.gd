@@ -17,6 +17,9 @@ const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"
 const MAX_TOOL_OUTPUT_CHARS := 8000
 const MAX_API_HISTORY_MESSAGES := 48
+const REQUEST_TOOLS_NAME := "request_tools"
+
+signal _tool_approval_decided(decision: String)
 
 const COL_BG := Color(0.075, 0.098, 0.125)
 const COL_BAR := Color(0.102, 0.133, 0.173)
@@ -54,6 +57,12 @@ var _last_kb_px: int = -1
 var _auto_scroll_pending: bool = false
 var _user_scrolled_up: bool = false
 var _testing_connection: bool = false
+var _session_unlocked_tools: Array[String] = []
+var _waiting_tool_approval: bool = false
+var _compacting_chat: bool = false
+var _last_saved_tokens: int = 0
+var _last_prompt_tokens: int = 0
+var _total_session_tokens: int = 0
 
 # UI refs
 var _root_vbox: VBoxContainer
@@ -83,6 +92,7 @@ var _settings_temp_spin: SpinBox = null
 var _settings_max_tok_spin: SpinBox = null
 var _settings_max_steps_spin: SpinBox = null
 var _settings_stream_check: CheckButton = null
+var _settings_token_saver_check: CheckButton = null
 var _tools_summary_label: Label = null
 var _skill_id_edit: LineEdit = null
 var _skill_title_edit: LineEdit = null
@@ -204,6 +214,10 @@ func _build_ui() -> void:
 	var new_btn := _make_chip_button("+ New", COL_SURFACE)
 	new_btn.pressed.connect(_start_new_chat)
 	header_flow.add_child(new_btn)
+
+	var compact_btn := _make_chip_button("Compact", COL_SURFACE)
+	compact_btn.pressed.connect(_on_compact_chat_pressed)
+	header_flow.add_child(compact_btn)
 
 	_server_btn = _make_chip_button("Server", COL_SURFACE)
 	_server_btn.pressed.connect(_open_server_modal)
@@ -405,7 +419,7 @@ func _refresh_header_badges() -> void:
 	_model_btn.text = ("Set API Key" if key_missing else (short_model if not short_model.is_empty() else "Set Model"))
 	_status_dot.color = COL_WARN if key_missing else (COL_ACCENT if _running_loop else COL_OK)
 
-	var active_tools := _get_active_openai_tools().size()
+	var active_tools := _get_active_mcp_tool_count()
 	_tools_btn.text = "Tools (%d)" % active_tools
 
 	var enabled_skills: Array = _settings.get("enabled_skills", [])
@@ -506,6 +520,10 @@ func _start_new_chat() -> void:
 	_chat_title = "New Chat"
 	_display_entries.clear()
 	_api_messages.clear()
+	_session_unlocked_tools.clear()
+	_last_saved_tokens = 0
+	_last_prompt_tokens = 0
+	_total_session_tokens = 0
 	_settings["active_chat_id"] = _chat_id
 	MCPAIStoreRef.save_settings(_settings)
 	_rebuild_feed()
@@ -556,6 +574,10 @@ func _on_send_pressed() -> void:
 
 func _on_stop_pressed() -> void:
 	_cancel_requested = true
+	_compacting_chat = false
+	if _waiting_tool_approval:
+		_waiting_tool_approval = false
+		_tool_approval_decided.emit("cancel")
 	_client.cancel()
 	_set_busy(false)
 	_set_status("Stopped.", COL_WARN)
@@ -589,7 +611,9 @@ func _dispatch_next_llm_turn() -> void:
 	_active_assistant_entry = {"kind": "assistant", "text": "", "reasoning": ""}
 	_display_entries.append(_active_assistant_entry)
 	_append_assistant_card(_active_assistant_entry, true)
-	_set_status("Step %d/%d — calling %s (%d tools)..." % [_step_count, max_steps, model, tools.size()], COL_ACCENT)
+	var est_tok := _estimate_messages_tokens(req_messages)
+	var saved_hint := (", saved ~%d" % _last_saved_tokens) if _last_saved_tokens > 0 else ""
+	_set_status("Step %d/%d — %s (%d tools, ~%d tok%s)..." % [_step_count, max_steps, model, tools.size(), est_tok, saved_hint], COL_ACCENT)
 
 	_testing_connection = false
 	_client.send_chat(
@@ -615,28 +639,147 @@ func _build_request_messages() -> Array:
 			start_idx += 1
 		else:
 			break
+	var slice: Array = []
 	for i in range(start_idx, _api_messages.size()):
-		out.append(_api_messages[i])
+		slice.append(_api_messages[i])
+
+	_last_saved_tokens = 0
+	if bool(_settings.get("smart_token_saver", true)):
+		var compacted := _compact_messages_for_request(slice)
+		for cm in compacted["messages"]:
+			out.append(cm)
+		_last_saved_tokens = int(int(compacted["saved_chars"]) / 4)
+	else:
+		for sm in slice:
+			out.append(sm)
 	return out
+
+
+func _compact_messages_for_request(messages: Array) -> Dictionary:
+	# Build map of tool_call_id -> {name, target_key} from assistant tool_calls.
+	var call_meta: Dictionary = {}
+	var tool_indices: Array[int] = []
+	var latest_target_idx: Dictionary = {}
+
+	for i in range(messages.size()):
+		var msg_var: Variant = messages[i]
+		if typeof(msg_var) != TYPE_DICTIONARY:
+			continue
+		var msg: Dictionary = msg_var
+		var role := str(msg.get("role", ""))
+		if role == "assistant":
+			var tcs: Variant = msg.get("tool_calls", [])
+			if typeof(tcs) == TYPE_ARRAY:
+				for raw_tc in (tcs as Array):
+					if typeof(raw_tc) != TYPE_DICTIONARY:
+						continue
+					var tc: Dictionary = raw_tc
+					var tc_id := str(tc.get("id", ""))
+					var fn_d: Dictionary = tc.get("function", {})
+					var tname := str(fn_d.get("name", ""))
+					var args_d: Dictionary = {}
+					var p: Variant = JSON.parse_string(str(fn_d.get("arguments", "{}")))
+					if typeof(p) == TYPE_DICTIONARY:
+						args_d = p as Dictionary
+					var target_key := _extract_tool_target_key(tname, args_d)
+					call_meta[tc_id] = {"name": tname, "target": target_key, "is_read": _is_read_tool(tname)}
+					if not target_key.is_empty() and _is_read_or_write_tool(tname):
+						latest_target_idx[target_key] = i
+		elif role == "tool":
+			tool_indices.append(i)
+
+	var keep_recent := maxi(2, int(_settings.get("keep_recent_tool_results", 4)))
+	var recent_cutoff_pos := maxi(0, tool_indices.size() - keep_recent)
+	var recent_set: Dictionary = {}
+	for k in range(recent_cutoff_pos, tool_indices.size()):
+		recent_set[tool_indices[k]] = true
+
+	var saved_chars := 0
+	var out: Array = []
+	for i in range(messages.size()):
+		var msg: Dictionary = messages[i]
+		if str(msg.get("role", "")) != "tool":
+			out.append(msg)
+			continue
+
+		var raw_content := str(msg.get("content", ""))
+		var tc_id := str(msg.get("tool_call_id", ""))
+		var meta: Dictionary = call_meta.get(tc_id, {"name": "tool", "target": "", "is_read": false})
+		var tname := str(meta.get("name", "tool"))
+		var target := str(meta.get("target", ""))
+		var is_read := bool(meta.get("is_read", false))
+
+		# 1. Deduplicate stale reads when the same file/scene was read or modified again later.
+		if is_read and not target.is_empty() and int(latest_target_idx.get(target, -1)) > i and raw_content.length() > 180:
+			var dedup_note := "[Superseded: newer read/edit of %s exists later in this chat — older copy omitted to save tokens & prevent stale data.]" % target
+			saved_chars += maxi(0, raw_content.length() - dedup_note.length())
+			out.append({"role": "tool", "tool_call_id": tc_id, "content": dedup_note})
+			continue
+
+		# 2. Keep the most recent N tool outputs 100% verbatim.
+		if recent_set.has(i) or raw_content.length() <= 450:
+			out.append(msg)
+			continue
+
+		# 3. Compact older bulky tool outputs while preserving ok/error/key facts.
+		var summary := _summarize_old_tool_result(tname, raw_content)
+		if summary.length() < raw_content.length():
+			saved_chars += raw_content.length() - summary.length()
+			out.append({"role": "tool", "tool_call_id": tc_id, "content": summary})
+		else:
+			out.append(msg)
+
+	return {"messages": out, "saved_chars": saved_chars}
+
+
+static func _is_read_tool(tname: String) -> bool:
+	return tname in ["read_file", "read_script", "get_scene_tree", "get_script_for_node", "read_resource", "read_shader"]
+
+
+static func _is_read_or_write_tool(tname: String) -> bool:
+	return _is_read_tool(tname) or tname in ["write_file", "edit_file", "write_script", "patch_script", "save_scene", "add_node", "remove_node", "delete_node", "set_node_property"]
+
+
+static func _extract_tool_target_key(tname: String, args: Dictionary) -> String:
+	if tname in ["get_scene_tree", "save_scene", "add_node", "remove_node", "delete_node", "set_node_property"]:
+		return "scene://active"
+	for k in ["script_path", "path", "resource_path", "shader_path"]:
+		var v := str(args.get(k, "")).strip_edges()
+		if not v.is_empty():
+			return v
+	return ""
+
+
+static func _summarize_old_tool_result(tname: String, raw_content: String) -> String:
+	var parsed: Variant = JSON.parse_string(raw_content)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return "[Older %s output compacted (%d chars): %s... Re-call if needed.]" % [tname, raw_content.length(), raw_content.left(120)]
+	var d: Dictionary = parsed
+	var ok_val := bool(d.get("ok", not d.has("error")))
+	# Always preserve error messages so the AI never repeats a mistake.
+	if not ok_val:
+		var err_txt := str(d.get("error", "failed")).left(320)
+		return JSON.stringify({"ok": false, "tool": tname, "error": err_txt})
+	var facts: Array[String] = ["ok:true"]
+	for fk in ["path", "script_path", "scene_path", "count", "replacements", "valid", "match_mode", "files_searched"]:
+		if d.has(fk):
+			facts.append("%s:%s" % [fk, str(d[fk])])
+	return "[Older %s result compacted (%s, %d chars). Re-call if full body is needed.]" % [tname, ", ".join(facts), raw_content.length()]
+
+
+static func _estimate_messages_tokens(messages: Array) -> int:
+	var chars := 0
+	for m in messages:
+		chars += JSON.stringify(m).length()
+	return maxi(1, int(chars / 4))
 
 
 func _build_system_prompt() -> String:
 	var parts: Array[String] = []
-	var proj_name := str(ProjectSettings.get_setting("application/config/name", "Godot Project"))
-	var renderer := str(ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile", ProjectSettings.get_setting("rendering/renderer/rendering_method", "unknown")))
-	var scene_info := "none open"
-	if _ei != null:
-		var root := _ei.get_edited_scene_root()
-		if root != null:
-			scene_info = "%s (root: %s / %s)" % [
-				root.scene_file_path if not root.scene_file_path.is_empty() else "unsaved scene",
-				root.name,
-				root.get_class(),
-			]
 
+	# Static prefix FIRST so OpenAI/DeepSeek/Gemini/OpenRouter prompt caching hits reliably (50-90% cheaper input tokens).
 	parts.append(
 		"You are an embedded Godot 4.8 Android coding assistant running directly inside the editor with in-process MCP tool access.\n" +
-		"Project: %s | Renderer: %s | Engine: %s | Active scene: %s\n" % [proj_name, renderer, Engine.get_version_info().get("string", "4.8"), scene_info] +
 		"Keep responses concise and easy to read on a mobile screen. Call tools directly when inspecting or modifying the project."
 	)
 
@@ -649,7 +792,68 @@ func _build_system_prompt() -> String:
 				if not content.is_empty():
 					parts.append("## Skill: %s\n%s" % [str(sk["title"]), content])
 
+	# Compact index of locked tools so AI can request them on demand with user approval.
+	if bool(_settings.get("allow_tool_requests", true)) and _dispatcher != null and _dispatcher.get_registry() != null:
+		var registry := _dispatcher.get_registry()
+		var enabled_cats: Array = _settings.get("enabled_categories", [])
+		var extra := _get_combined_extra_tools()
+		var locked_by_cat := registry.list_locked_tool_index(enabled_cats, extra)
+		if not locked_by_cat.is_empty():
+			var cat_keys: Array = locked_by_cat.keys()
+			cat_keys.sort()
+			var lines: Array[String] = [
+				"## Extra Tools (Locked — Ask User Approval)",
+				"Only your active preset tools are loaded to save tokens on mobile. If you need any tool or category below, call `request_tools` with `tools` (array of tool names and/or category names) and a brief `reason`. Once the user taps Approve, those tools become available immediately on your next step:",
+			]
+			for ck in cat_keys:
+				var names_arr: Array = locked_by_cat[ck]
+				lines.append("- %s: %s" % [str(ck), ", ".join(names_arr)])
+			parts.append("\n".join(lines))
+
+	# Dynamic state LAST so it never invalidates prompt caching for the static prefix above.
+	var proj_name := str(ProjectSettings.get_setting("application/config/name", "Godot Project"))
+	var renderer := str(ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile", ProjectSettings.get_setting("rendering/renderer/rendering_method", "unknown")))
+	var scene_info := "none open"
+	if _ei != null:
+		var root := _ei.get_edited_scene_root()
+		if root != null:
+			scene_info = "%s (root: %s / %s)" % [
+				root.scene_file_path if not root.scene_file_path.is_empty() else "unsaved scene",
+				root.name,
+				root.get_class(),
+			]
+	parts.append("Context: Project=%s | Renderer=%s | Engine=%s | Active scene=%s" % [
+		proj_name,
+		renderer,
+		Engine.get_version_info().get("string", "4.8"),
+		scene_info,
+	])
+
 	return "\n\n".join(parts)
+
+
+func _get_combined_extra_tools() -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	for src in [_settings.get("saved_extra_tools", []), _session_unlocked_tools]:
+		if typeof(src) != TYPE_ARRAY:
+			continue
+		for item in (src as Array):
+			var n := str(item).strip_edges()
+			if not n.is_empty() and not seen.has(n):
+				seen[n] = true
+				out.append(n)
+	return out
+
+
+func _get_active_mcp_tool_count() -> int:
+	var all_tools := _get_active_openai_tools()
+	var count := 0
+	for t in all_tools:
+		var fn_d: Dictionary = (t as Dictionary).get("function", {})
+		if str(fn_d.get("name", "")) != REQUEST_TOOLS_NAME:
+			count += 1
+	return count
 
 
 func _get_active_openai_tools() -> Array:
@@ -659,24 +863,75 @@ func _get_active_openai_tools() -> Array:
 	if registry == null:
 		return []
 	var enabled_cats: Array = _settings.get("enabled_categories", [])
-	if enabled_cats.is_empty():
-		return []
 	# Filter via MCPToolRegistry directly because MCP get_definition() omits "category".
 	var defs: Array = registry.list_tool_definitions_for_categories(enabled_cats)
+	var extra_names := _get_combined_extra_tools()
+	var seen_names: Dictionary = {}
 	var out: Array = []
 	for d_var in defs:
 		if typeof(d_var) != TYPE_DICTIONARY:
 			continue
 		var d: Dictionary = d_var
+		var nm := str(d.get("name", ""))
+		if nm.is_empty() or seen_names.has(nm):
+			continue
+		seen_names[nm] = true
 		var schema: Dictionary = d.get("inputSchema", {"type": "object", "properties": {}})
 		out.append({
 			"type": "function",
 			"function": {
-				"name": str(d.get("name", "")),
+				"name": nm,
 				"description": str(d.get("description", "")),
 				"parameters": schema,
 			},
 		})
+	if not extra_names.is_empty():
+		var extra_defs := registry.get_tool_definitions_by_names(extra_names)
+		for d_var in extra_defs:
+			if typeof(d_var) != TYPE_DICTIONARY:
+				continue
+			var d: Dictionary = d_var
+			var nm := str(d.get("name", ""))
+			if nm.is_empty() or seen_names.has(nm):
+				continue
+			seen_names[nm] = true
+			var schema: Dictionary = d.get("inputSchema", {"type": "object", "properties": {}})
+			out.append({
+				"type": "function",
+				"function": {
+					"name": nm,
+					"description": str(d.get("description", "")),
+					"parameters": schema,
+				},
+			})
+
+	# Inject lightweight request_tools meta-tool when extra locked tools exist.
+	if bool(_settings.get("allow_tool_requests", true)):
+		var locked := registry.list_locked_tool_index(enabled_cats, extra_names)
+		if not locked.is_empty():
+			out.append({
+				"type": "function",
+				"function": {
+					"name": REQUEST_TOOLS_NAME,
+					"description": "Ask the user to approve unlocking extra MCP tools or categories that are not currently enabled.",
+					"parameters": {
+						"type": "object",
+						"properties": {
+							"tools": {
+								"type": "array",
+								"items": {"type": "string"},
+								"description": "Tool names or category names to unlock (e.g. ['create_animation', 'audio']).",
+							},
+							"reason": {
+								"type": "string",
+								"description": "Short explanation of why you need these tools.",
+							},
+						},
+						"required": ["tools", "reason"],
+						"additionalProperties": false,
+					},
+				},
+			})
 	return out
 
 
@@ -709,6 +964,35 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 	if _testing_connection:
 		_testing_connection = false
 		_set_settings_status("Connection OK! Model responded.", COL_OK)
+		return
+
+	if _compacting_chat:
+		_compacting_chat = false
+		var summary_txt := str(message.get("content", "")).strip_edges()
+		if summary_txt.is_empty():
+			_set_busy(false)
+			_set_status("Compact failed: model returned empty summary.", COL_WARN)
+			return
+		var before_tok := _estimate_messages_tokens(_api_messages)
+		var tail: Array = []
+		var tail_start := maxi(0, _api_messages.size() - 4)
+		while tail_start < _api_messages.size() and str((_api_messages[tail_start] as Dictionary).get("role", "")) == "tool":
+			tail_start += 1
+		for i in range(tail_start, _api_messages.size()):
+			tail.append(_api_messages[i])
+		var compacted_history: Array = [
+			{"role": "user", "content": "[Compacted conversation summary — keep building accurately from this exact state]\n" + summary_txt},
+			{"role": "assistant", "content": "Understood. I have the compacted technical summary and will continue accurately from here."},
+		]
+		for t_msg in tail:
+			compacted_history.append(t_msg)
+		_api_messages = compacted_history
+		var after_tok := _estimate_messages_tokens(_api_messages)
+		_persist_chat()
+		_append_notice_card("Chat context compacted: ~%d → ~%d tokens (UI history preserved above)." % [before_tok, after_tok], COL_OK)
+		_set_busy(false)
+		_set_status("Compacted (~%d → ~%d tok)." % [before_tok, after_tok], COL_OK)
+		_request_scroll_bottom()
 		return
 
 	var content := str(message.get("content", ""))
@@ -750,16 +1034,85 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 	_api_messages.append(api_assistant)
 	_persist_chat()
 
+	if not usage.is_empty():
+		_last_prompt_tokens = int(usage.get("prompt_tokens", 0))
+		_total_session_tokens += int(usage.get("total_tokens", 0))
+
 	if tool_calls.is_empty():
 		_set_busy(false)
-		var tok_info := ""
+		var parts: Array[String] = []
 		if not usage.is_empty():
-			tok_info = " (%d tok)" % int(usage.get("total_tokens", 0))
+			parts.append("%d tok" % int(usage.get("total_tokens", 0)))
+		if _last_saved_tokens > 0:
+			parts.append("saved ~%d" % _last_saved_tokens)
+		if _total_session_tokens > 0:
+			parts.append("chat %d" % _total_session_tokens)
+		var tok_info := (" (%s)" % ", ".join(parts)) if not parts.is_empty() else ""
 		_set_status("Done%s." % tok_info, COL_OK)
 		_request_scroll_bottom()
 		return
 
 	_execute_tool_calls_async(tool_calls)
+
+
+func _on_compact_chat_pressed() -> void:
+	if _running_loop:
+		_set_status("Wait for the current turn to finish before compacting.", COL_WARN)
+		return
+	if _api_messages.size() < 6:
+		_set_status("Chat is already short — nothing to compact yet.", COL_MUTED)
+		return
+	var base_url := str(_settings.get("base_url", "")).strip_edges()
+	var api_key := str(_settings.get("api_key", "")).strip_edges()
+	var is_local := base_url.begins_with("http://127.0.0.1") or base_url.begins_with("http://localhost")
+	if base_url.is_empty() or (api_key.is_empty() and not is_local):
+		_open_settings_modal()
+		return
+
+	var transcript_lines: Array[String] = []
+	for msg_var in _build_request_messages().slice(1):
+		if typeof(msg_var) != TYPE_DICTIONARY:
+			continue
+		var m: Dictionary = msg_var
+		var role := str(m.get("role", "user")).to_upper()
+		var body_txt := str(m.get("content", "")).strip_edges()
+		if not body_txt.is_empty():
+			transcript_lines.append("%s: %s" % [role, body_txt.left(1200)])
+		var tcs: Variant = m.get("tool_calls", [])
+		if typeof(tcs) == TYPE_ARRAY and not (tcs as Array).is_empty():
+			var call_names: Array[String] = []
+			for raw_tc in (tcs as Array):
+				if typeof(raw_tc) == TYPE_DICTIONARY:
+					var fn_d: Dictionary = (raw_tc as Dictionary).get("function", {})
+					call_names.append(str(fn_d.get("name", "tool")))
+			transcript_lines.append("TOOL_CALLS: %s" % ", ".join(call_names))
+
+	var compact_prompt: Array = [
+		{
+			"role": "system",
+			"content": "Create a concise, lossless technical handoff summary of this Godot 4.8 Android coding chat so work can continue with zero lost accuracy. Include ONLY factual bullet points: (1) Project/scene state, (2) Files created/edited & exact changes, (3) Errors/bugs still open with exact paths/lines, (4) User constraints/preferences, (5) Next step. No fluff.",
+		},
+		{
+			"role": "user",
+			"content": "Summarize accurately now:\n\n" + "\n\n".join(transcript_lines),
+		},
+	]
+
+	_cancel_requested = false
+	_compacting_chat = true
+	_testing_connection = false
+	_set_busy(true)
+	_set_status("Compacting chat context to save tokens...", COL_ACCENT)
+	_client.send_chat(
+		base_url,
+		api_key,
+		str(_settings.get("model", "")).strip_edges(),
+		compact_prompt,
+		[],
+		0.1,
+		1024,
+		false,
+	)
 
 
 func _execute_tool_calls_async(tool_calls: Array) -> void:
@@ -807,6 +1160,22 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 		var res_dict: Dictionary
 		if not arg_error.is_empty():
 			res_dict = {"ok": false, "error": arg_error}
+		elif tool_name == REQUEST_TOOLS_NAME:
+			res_dict = await _handle_tool_unlock_request_async(parsed_args, card_refs, tool_entry)
+			var ok_req := bool(res_dict.get("ok", false))
+			var req_str := JSON.stringify(res_dict)
+			if tool_entry["status"] == "running":
+				tool_entry["status"] = "ok" if ok_req else "error"
+			tool_entry["result"] = req_str
+			_update_tool_card(card_refs, tool_entry)
+			_api_messages.append({
+				"role": "tool",
+				"tool_call_id": tc_id,
+				"content": req_str,
+			})
+			_persist_chat()
+			_request_scroll_bottom()
+			continue
 		else:
 			res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
 			var wait_start := Time.get_ticks_msec()
@@ -840,6 +1209,145 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 	if not _cancel_requested:
 		await get_tree().process_frame
 		_dispatch_next_llm_turn()
+
+
+func _handle_tool_unlock_request_async(args: Dictionary, _card_refs: Dictionary, tool_entry: Dictionary) -> Dictionary:
+	if not bool(_settings.get("allow_tool_requests", true)):
+		return {"ok": false, "approved": false, "error": "On-demand tool requests are disabled in Tools settings."}
+	if _dispatcher == null or _dispatcher.get_registry() == null:
+		return {"ok": false, "approved": false, "error": "Tool registry unavailable."}
+
+	var raw_tools: Variant = args.get("tools", [])
+	var req_list: Array = []
+	if typeof(raw_tools) == TYPE_ARRAY:
+		req_list = raw_tools as Array
+	elif typeof(raw_tools) == TYPE_STRING and not str(raw_tools).strip_edges().is_empty():
+		req_list = [str(raw_tools).strip_edges()]
+
+	var resolved := _dispatcher.get_registry().resolve_tool_or_category_names(req_list)
+	if resolved.is_empty():
+		return {"ok": false, "approved": false, "error": "No valid tool or category names matched your request."}
+
+	var reason := str(args.get("reason", "Needed to complete your request.")).strip_edges()
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb := _style_box(Color(0.11, 0.145, 0.19), COL_WARN, 10, 12, 10, 1)
+	sb.border_width_left = 3
+	sb.border_color = COL_WARN
+	card.add_theme_stylebox_override("panel", sb)
+	_messages_vbox.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+
+	var title := Label.new()
+	title.text = "Approve Extra Tools (%d)" % resolved.size()
+	title.add_theme_font_size_override("font_size", 13)
+	title.add_theme_color_override("font_color", COL_WARN.lightened(0.2))
+	v.add_child(title)
+
+	var list_lbl := Label.new()
+	list_lbl.text = "Tools: " + ", ".join(resolved)
+	list_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	list_lbl.add_theme_font_size_override("font_size", 12)
+	list_lbl.add_theme_color_override("font_color", COL_TEXT)
+	v.add_child(list_lbl)
+
+	var reason_lbl := Label.new()
+	reason_lbl.text = "Reason: " + reason
+	reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	reason_lbl.add_theme_font_size_override("font_size", 11)
+	reason_lbl.add_theme_color_override("font_color", COL_MUTED)
+	v.add_child(reason_lbl)
+
+	var btn_row := HFlowContainer.new()
+	btn_row.add_theme_constant_override("h_separation", 8)
+	btn_row.add_theme_constant_override("v_separation", 6)
+	v.add_child(btn_row)
+
+	var approve_btn := Button.new()
+	approve_btn.text = "Approve"
+	approve_btn.custom_minimum_size = Vector2(96, 38)
+	approve_btn.add_theme_stylebox_override("normal", _style_box(COL_OK.darkened(0.35), COL_OK, 8, 12, 6, 1))
+	approve_btn.add_theme_color_override("font_color", Color.WHITE)
+	approve_btn.pressed.connect(func() -> void:
+		if _waiting_tool_approval:
+			_waiting_tool_approval = false
+			_tool_approval_decided.emit("approve")
+	)
+	btn_row.add_child(approve_btn)
+
+	var save_btn := Button.new()
+	save_btn.text = "Approve & Save"
+	save_btn.custom_minimum_size = Vector2(126, 38)
+	save_btn.add_theme_stylebox_override("normal", _style_box(COL_ACCENT.darkened(0.15), COL_ACCENT, 8, 12, 6, 1))
+	save_btn.add_theme_color_override("font_color", Color.WHITE)
+	save_btn.pressed.connect(func() -> void:
+		if _waiting_tool_approval:
+			_waiting_tool_approval = false
+			_tool_approval_decided.emit("approve_save")
+	)
+	btn_row.add_child(save_btn)
+
+	var deny_btn := Button.new()
+	deny_btn.text = "Deny"
+	deny_btn.custom_minimum_size = Vector2(82, 38)
+	deny_btn.add_theme_stylebox_override("normal", _style_box(COL_ERR.darkened(0.35), COL_ERR, 8, 12, 6, 1))
+	deny_btn.add_theme_color_override("font_color", Color.WHITE)
+	deny_btn.pressed.connect(func() -> void:
+		if _waiting_tool_approval:
+			_waiting_tool_approval = false
+			_tool_approval_decided.emit("deny")
+	)
+	btn_row.add_child(deny_btn)
+
+	_waiting_tool_approval = true
+	_set_status("Waiting for your approval to unlock %d tool(s)..." % resolved.size(), COL_WARN)
+	_request_scroll_bottom()
+
+	var decision: String = await _tool_approval_decided
+	btn_row.queue_free()
+
+	if decision == "approve" or decision == "approve_save":
+		for tname in resolved:
+			if not _session_unlocked_tools.has(tname):
+				_session_unlocked_tools.append(tname)
+		if decision == "approve_save":
+			var saved: Array = (_settings.get("saved_extra_tools", []) as Array).duplicate()
+			for tname in resolved:
+				if not saved.has(tname):
+					saved.append(tname)
+			_settings["saved_extra_tools"] = saved
+			MCPAIStoreRef.save_settings(_settings)
+		_refresh_header_badges()
+		title.text = "Approved (%d tool(s) unlocked%s)" % [resolved.size(), " & saved" if decision == "approve_save" else " for this chat"]
+		title.add_theme_color_override("font_color", COL_OK.lightened(0.2))
+		var ok_sb := _style_box(Color(0.09, 0.14, 0.11), COL_OK, 10, 12, 10, 1)
+		ok_sb.border_width_left = 3
+		ok_sb.border_color = COL_OK
+		card.add_theme_stylebox_override("panel", ok_sb)
+		tool_entry["status"] = "ok"
+		return {
+			"ok": true,
+			"approved": true,
+			"saved": decision == "approve_save",
+			"unlocked_tools": resolved,
+			"note": "Approved! These tools are now active and you can call them on your next step.",
+		}
+
+	title.text = "Denied (%s)" % ("cancelled" if decision == "cancel" else "user declined")
+	title.add_theme_color_override("font_color", COL_ERR.lightened(0.2))
+	var err_sb := _style_box(Color(0.15, 0.10, 0.11), COL_ERR, 10, 12, 10, 1)
+	err_sb.border_width_left = 3
+	err_sb.border_color = COL_ERR
+	card.add_theme_stylebox_override("panel", err_sb)
+	tool_entry["status"] = "error"
+	return {
+		"ok": false,
+		"approved": false,
+		"error": "User denied unlocking those tools. Continue using only the currently enabled tools.",
+	}
 
 
 func _on_request_failed(error_message: String, status_code: int) -> void:
@@ -1227,6 +1735,11 @@ func _open_settings_modal() -> void:
 	_settings_stream_check.button_pressed = bool(_settings.get("stream", true))
 	body.add_child(_settings_stream_check)
 
+	_settings_token_saver_check = CheckButton.new()
+	_settings_token_saver_check.text = "Smart Token Saver (prune old tool outputs & stale reads)"
+	_settings_token_saver_check.button_pressed = bool(_settings.get("smart_token_saver", true))
+	body.add_child(_settings_token_saver_check)
+
 	_settings_status_label = Label.new()
 	_settings_status_label.text = ""
 	_settings_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1270,6 +1783,7 @@ func _open_settings_modal() -> void:
 		_settings["max_tokens"] = int(_settings_max_tok_spin.value)
 		_settings["max_steps"] = int(_settings_max_steps_spin.value)
 		_settings["stream"] = _settings_stream_check.button_pressed
+		_settings["smart_token_saver"] = _settings_token_saver_check.button_pressed
 		MCPAIStoreRef.save_settings(_settings)
 		_refresh_header_badges()
 		_close_modal()
@@ -1309,6 +1823,29 @@ func _open_tools_modal() -> void:
 	_tools_summary_label.add_theme_font_size_override("font_size", 12)
 	_tools_summary_label.add_theme_color_override("font_color", COL_ACCENT)
 	body.add_child(_tools_summary_label)
+
+	var req_check := CheckButton.new()
+	req_check.text = "Allow AI to request extra tools (asks approval)"
+	req_check.button_pressed = bool(_settings.get("allow_tool_requests", true))
+	req_check.toggled.connect(func(on: bool) -> void:
+		_settings["allow_tool_requests"] = on
+		MCPAIStoreRef.save_settings(_settings)
+		_refresh_header_badges()
+		_update_tools_summary()
+	)
+	body.add_child(req_check)
+
+	var extra_now := _get_combined_extra_tools()
+	if not extra_now.is_empty():
+		var reset_btn := _make_chip_button("Reset Unlocked Extra Tools (%d)" % extra_now.size(), COL_SURFACE_ALT)
+		reset_btn.pressed.connect(func() -> void:
+			_session_unlocked_tools.clear()
+			_settings["saved_extra_tools"] = []
+			MCPAIStoreRef.save_settings(_settings)
+			_refresh_header_badges()
+			_open_tools_modal()
+		)
+		body.add_child(reset_btn)
 
 	var presets_flow := HFlowContainer.new()
 	presets_flow.add_theme_constant_override("h_separation", 6)

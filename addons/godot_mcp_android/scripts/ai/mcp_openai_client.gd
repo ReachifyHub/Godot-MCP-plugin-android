@@ -126,7 +126,7 @@ func _start_request(
 
 	var headers := PackedStringArray()
 	# Note: Godot 4 HTTPClient.request() adds the Host header automatically; duplicating it breaks strict CDNs/proxies.
-	headers.append("User-Agent: Godot-MCP-Android/0.5.3")
+	headers.append("User-Agent: Godot-MCP-Android/0.5.5")
 	headers.append("Accept: %s" % ("text/event-stream, application/json" if accept_sse else "application/json"))
 	headers.append("Accept-Encoding: identity")
 	headers.append("Connection: close")

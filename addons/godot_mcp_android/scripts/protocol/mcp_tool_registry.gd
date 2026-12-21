@@ -126,3 +126,53 @@ func list_tool_definitions_for_categories(categories: Array) -> Array:
 			continue
 		definitions.append(tool.get_definition())
 	return definitions
+
+
+func list_locked_tool_index(enabled_categories: Array, extra_tools: Array) -> Dictionary:
+	if enabled_categories.has("*"):
+		return {}
+	var by_cat: Dictionary = {}
+	for tool in _tools.values():
+		var cat := str(tool.get_category())
+		var tname := str(tool.get_name())
+		if enabled_categories.has(cat) or extra_tools.has(tname):
+			continue
+		if not by_cat.has(cat):
+			by_cat[cat] = []
+		(by_cat[cat] as Array).append(tname)
+	for cat_key in by_cat.keys():
+		(by_cat[cat_key] as Array).sort()
+	return by_cat
+
+
+func resolve_tool_or_category_names(requested: Array) -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	for item in requested:
+		var raw := str(item).strip_edges()
+		if raw.is_empty():
+			continue
+		if _tools.has(raw):
+			if not seen.has(raw):
+				seen[raw] = true
+				out.append(raw)
+		else:
+			# Also allow requesting an entire category name (e.g. "animation", "audio").
+			for tool in _tools.values():
+				if str(tool.get_category()) == raw:
+					var tn := str(tool.get_name())
+					if not seen.has(tn):
+						seen[tn] = true
+						out.append(tn)
+	out.sort()
+	return out
+
+
+func get_tool_definitions_by_names(names: Array) -> Array:
+	var definitions: Array = []
+	for n in names:
+		var tname := str(n).strip_edges()
+		if _tools.has(tname):
+			var tool: MCPTool = _tools[tname]
+			definitions.append(tool.get_definition())
+	return definitions

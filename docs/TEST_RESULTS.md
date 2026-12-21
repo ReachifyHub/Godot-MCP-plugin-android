@@ -45,14 +45,23 @@
     - Fixed `Tools (0)` in AI Chat (`mcp_tool_registry.gd` + `mcp_ai_chat_panel.gd`): `MCPTool.get_definition()` omits `"category"` to stay MCP-spec compliant, so `_get_active_openai_tools()` was filtering out all tools unless `"*"` was selected. Added `list_tool_definitions_for_categories(categories)` using `tool.get_category()` directly.
     - Added DSML/XML tool-call name sanitizer & leaked-tag stripper in `mcp_openai_client.gd` (recovers clean tool names when OpenAI-compatible proxies like NanoGPT/Qwen leak `< | DSML | invoke name="...">` into `function.name`), plus single-line tool card titles in `mcp_ai_chat_panel.gd`.
     - Merged server controls (`Start`, `Stop`, `Restart`, live HTTP/WS status, Host/Port settings) and plugin updater into a single **Server & Updates** modal inside the **AI Chat** header bar, and removed the separate left-bottom editor dock (`plugin.gd` now exposes `start_servers()`, `stop_servers()`, `restart_servers()`, `get_server_status()`, and respects manual stop on focus-in).
+21. **Multi-line `execute_script`, smarter `patch_script`/`edit_file` & on-demand tool approval (v0.5.4)**:
+    - Upgraded `execute_script_tool.gd`: routes multi-line GDScript (`var`, `for`, `while`, `if`, `return`, loops) through a temporary in-memory `GDScript` instead of `Expression.execute()`, eliminating `Invalid named index 'var' for base type Object`. Single expressions still use `Expression` with automatic GDScript fallback.
+    - Upgraded `patch_script` (`scripts_tools.gd`) and `edit_file` (`edit_file_tool.gd`) with 3-tier matching (`exact` → `crlf_normalized` → `whitespace_trimmed` line match) plus closest-line hints on mismatch.
+    - Added on-demand tool approval to built-in **AI Chat**: keeps fast core preset tools active by default, injects a compact locked-tool directory + AI-Chat-only `request_tools` meta-tool, and renders an inline **Approve / Approve & Save / Deny** card when the AI needs extra tools or categories (external HTTP/WS `tools/list` stays exact at `161` tools).
+22. **Lossless Token Saver & Prompt Caching (v0.5.5)**:
+    - Added **stale-read deduplication**: when the same file or active scene is read or modified again later, earlier copies are replaced in the API request (UI transcript untouched) so tokens aren't wasted and the AI never acts on stale file contents.
+    - Added **older tool-output pruning**: keeps the last 4 tool results 100% verbatim and compacts older bulky (>450 char) outputs into factual summaries while preserving `ok`, `error` messages, paths, counts, and match modes.
+    - Reordered system prompt **static prefix first, dynamic scene state last** so provider prefix caching (OpenAI, DeepSeek, Gemini, OpenRouter) hits reliably.
+    - Added a **Compact** header button (flattens history to plain text for strict APIs, saves a lossless technical handoff summary + last 4 messages), live estimated/actual token + savings readout, and **Smart Token Saver** toggle in Settings.
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.3)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.5)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.3"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.5"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
