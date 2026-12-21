@@ -6,12 +6,12 @@
     <title>Godot MCP Android — Plugin Inspector</title>
     <meta
       name="description"
-      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.5.5 GDScript editor plugin."
+      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.5.8 GDScript editor plugin."
     />
     <meta property="og:title" content="Godot MCP Android — Plugin Inspector" />
     <meta
       property="og:description"
-      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.5.5 GDScript editor plugin."
+      content="Companion inspector, tool catalog, and documentation viewer for the Godot MCP Android v0.5.8 GDScript editor plugin."
     />
     <style>
       :root {
@@ -361,7 +361,7 @@
       </section>
 
       <div class="note">
-        <strong>Android Plugin Companion (v0.5.5):</strong> Includes a built-in full-screen
+        <strong>Android Plugin Companion (v0.5.8):</strong> Includes a built-in full-screen
         <strong>AI Chat</strong> main-screen tab (OpenAI-compatible SSE streaming, editable skills, smart tool presets,
         and in-process MCP tool calls) alongside the HTTP (<code>127.0.0.1:8765</code>) and WebSocket
         (<code>ws://127.0.0.1:8766</code>) servers inside Godot 4.8.0 Android.
@@ -613,7 +613,7 @@
         const data = await res.json();
         state.info = data;
 
-        document.getElementById("versionTag").textContent = data.plugin.version || "v0.5.5";
+        document.getElementById("versionTag").textContent = data.plugin.version || "v0.5.8";
         document.getElementById("statTotal").textContent = String(data.stats.totalTools);
         document.getElementById("statOriginal").textContent = String(data.stats.originalTools);
         document.getElementById("statPorted").textContent = String(data.stats.portedTools);

@@ -101,6 +101,7 @@ func _setup_session(session_id: int) -> void:
 	var on_started := func() -> void:
 		_session_id = session_id
 		_is_breaked = false
+		_game_output = null
 	var on_stopped := func() -> void:
 		_probe_ready = false
 		_is_breaked = false

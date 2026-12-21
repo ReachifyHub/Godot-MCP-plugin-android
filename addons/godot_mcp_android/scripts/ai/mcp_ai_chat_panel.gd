@@ -18,6 +18,14 @@ const SETTING_WS_PORT := "godot_mcp_android/ws_port"
 const MAX_TOOL_OUTPUT_CHARS := 8000
 const MAX_API_HISTORY_MESSAGES := 48
 const REQUEST_TOOLS_NAME := "request_tools"
+const MAX_IMAGES_PER_MESSAGE := 4
+const KEEP_RECENT_IMAGE_TURNS := 2
+const EST_IMAGE_TOKENS := 765
+const AUTO_COMPACT_MIN_MESSAGES := 22
+const AUTO_COMPACT_HARD_MESSAGES := 34
+const AUTO_COMPACT_KEEP_TAIL := 8
+const MAX_UNDO_SNAPSHOTS := 20
+const TOUCH_DRAG_THRESHOLD_PX := 12.0
 
 signal _tool_approval_decided(decision: String)
 
@@ -63,6 +71,20 @@ var _compacting_chat: bool = false
 var _last_saved_tokens: int = 0
 var _last_prompt_tokens: int = 0
 var _total_session_tokens: int = 0
+var _pending_attachments: Array = []
+var _pending_send_after_compact: bool = false
+var _undo_stack: Array[Dictionary] = []
+var _undo_next_id: int = 1
+var _last_input_text_len: int = 0
+var _touch_active: bool = false
+var _touch_finger_id: int = -1
+var _touch_dragging: bool = false
+var _touch_start_pos: Vector2 = Vector2.ZERO
+var _touch_last_pos: Vector2 = Vector2.ZERO
+var _touch_drag_dist: float = 0.0
+var _touch_velocity_y: float = 0.0
+var _touch_last_ms: int = 0
+var _suppress_card_tap_until_ms: int = 0
 
 # UI refs
 var _root_vbox: VBoxContainer
@@ -75,10 +97,15 @@ var _status_label: Label
 var _scroll: ScrollContainer
 var _messages_vbox: VBoxContainer
 var _empty_state: VBoxContainer
+var _attachments_strip: HFlowContainer
+var _attach_btn: Button
+var _undo_header_btn: Button
 var _input_edit: TextEdit
 var _send_btn: Button
 var _stop_btn: Button
 var _kb_spacer: Control
+var _img_dialog_fs: FileDialog
+var _img_dialog_res: FileDialog
 var _modal_backdrop: ColorRect
 var _modal_host: PanelContainer
 
@@ -93,6 +120,11 @@ var _settings_max_tok_spin: SpinBox = null
 var _settings_max_steps_spin: SpinBox = null
 var _settings_stream_check: CheckButton = null
 var _settings_token_saver_check: CheckButton = null
+var _settings_auto_compact_check: CheckButton = null
+var _settings_img_dim_spin: SpinBox = null
+var _file_search_edit: LineEdit = null
+var _file_list_vbox: VBoxContainer = null
+var _cached_project_files: Array[String] = []
 var _tools_summary_label: Label = null
 var _skill_id_edit: LineEdit = null
 var _skill_title_edit: LineEdit = null
@@ -132,7 +164,20 @@ func _ready() -> void:
 	set_process(true)
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	# Kinetic momentum scrolling for mobile touch drags inside the chat feed.
+	if not _touch_active and absf(_touch_velocity_y) > 8.0 and _scroll != null:
+		var vbar_m := _scroll.get_v_scroll_bar()
+		if vbar_m != null:
+			var next_v := clampf(float(_scroll.scroll_vertical) - _touch_velocity_y * delta, 0.0, maxf(0.0, vbar_m.max_value - vbar_m.page))
+			_scroll.scroll_vertical = int(round(next_v))
+			if next_v <= 0.5 or next_v >= vbar_m.max_value - vbar_m.page - 0.5:
+				_touch_velocity_y = 0.0
+			else:
+				_touch_velocity_y *= pow(0.04, delta)
+	elif not _touch_active and absf(_touch_velocity_y) <= 8.0:
+		_touch_velocity_y = 0.0
+
 	if _auto_scroll_pending and _scroll != null:
 		_auto_scroll_pending = false
 		if not _user_scrolled_up:
@@ -156,6 +201,49 @@ func _process(_delta: float) -> void:
 	if now_ms - _last_server_poll_ms >= 1000:
 		_last_server_poll_ms = now_ms
 		_refresh_server_badge()
+
+
+func _input(event: InputEvent) -> void:
+	if not is_visible_in_tree() or _scroll == null or (_modal_backdrop != null and _modal_backdrop.visible):
+		return
+	var scroll_rect := _scroll.get_global_rect()
+
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			if scroll_rect.has_point(st.position) and not _touch_active:
+				_touch_active = true
+				_touch_finger_id = st.index
+				_touch_dragging = false
+				_touch_start_pos = st.position
+				_touch_last_pos = st.position
+				_touch_drag_dist = 0.0
+				_touch_velocity_y = 0.0
+				_touch_last_ms = Time.get_ticks_msec()
+		elif st.index == _touch_finger_id:
+			if _touch_dragging:
+				_suppress_card_tap_until_ms = Time.get_ticks_msec() + 180
+			_touch_active = false
+			_touch_finger_id = -1
+			_touch_dragging = false
+	elif event is InputEventScreenDrag and _touch_active and (event as InputEventScreenDrag).index == _touch_finger_id:
+		var sd := event as InputEventScreenDrag
+		var delta_y := sd.position.y - _touch_last_pos.y
+		_touch_drag_dist += sd.position.distance_to(_touch_last_pos)
+		_touch_last_pos = sd.position
+		if not _touch_dragging and _touch_drag_dist >= TOUCH_DRAG_THRESHOLD_PX:
+			_touch_dragging = true
+		if _touch_dragging:
+			var vbar := _scroll.get_v_scroll_bar()
+			if vbar != null:
+				var max_sc := maxf(0.0, vbar.max_value - vbar.page)
+				_scroll.scroll_vertical = int(clampf(float(_scroll.scroll_vertical) - delta_y, 0.0, max_sc))
+				_user_scrolled_up = (max_sc - float(_scroll.scroll_vertical)) > 90.0
+			var now_ms := Time.get_ticks_msec()
+			var dt := maxf(0.004, float(now_ms - _touch_last_ms) / 1000.0)
+			_touch_velocity_y = lerpf(_touch_velocity_y, clampf(delta_y / dt, -2600.0, 2600.0), 0.45)
+			_touch_last_ms = now_ms
+			get_viewport().set_input_as_handled()
 
 
 func _build_ui() -> void:
@@ -253,6 +341,7 @@ func _build_ui() -> void:
 
 	var feed_margin := MarginContainer.new()
 	feed_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	feed_margin.mouse_filter = Control.MOUSE_FILTER_PASS
 	feed_margin.add_theme_constant_override("margin_left", 10)
 	feed_margin.add_theme_constant_override("margin_right", 10)
 	feed_margin.add_theme_constant_override("margin_top", 10)
@@ -261,25 +350,30 @@ func _build_ui() -> void:
 
 	_messages_vbox = VBoxContainer.new()
 	_messages_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_messages_vbox.mouse_filter = Control.MOUSE_FILTER_PASS
 	_messages_vbox.add_theme_constant_override("separation", 10)
 	feed_margin.add_child(_messages_vbox)
 
 	# -- Empty State --
 	_empty_state = VBoxContainer.new()
 	_empty_state.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_empty_state.mouse_filter = Control.MOUSE_FILTER_PASS
 	_empty_state.add_theme_constant_override("separation", 10)
 	_messages_vbox.add_child(_empty_state)
 
 	var welcome_card := PanelContainer.new()
+	welcome_card.mouse_filter = Control.MOUSE_FILTER_PASS
 	welcome_card.add_theme_stylebox_override("panel", _style_box(COL_SURFACE, COL_BORDER, 10, 14, 14, 1))
 	_empty_state.add_child(welcome_card)
 
 	var wc_v := VBoxContainer.new()
+	wc_v.mouse_filter = Control.MOUSE_FILTER_PASS
 	wc_v.add_theme_constant_override("separation", 6)
 	welcome_card.add_child(wc_v)
 
 	var wt := Label.new()
 	wt.text = "Built-in Godot MCP AI Assistant"
+	wt.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wt.add_theme_font_size_override("font_size", 16)
 	wt.add_theme_color_override("font_color", COL_TEXT)
 	wt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -287,6 +381,7 @@ func _build_ui() -> void:
 
 	var wd := Label.new()
 	wd.text = "Chat with any OpenAI-compatible model (NanoGPT, OpenRouter, OpenAI, DeepSeek, Groq, Gemini, Ollama) directly inside Godot. Calls MCP tools in-process so Android won't kill a second app."
+	wd.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wd.add_theme_font_size_override("font_size", 12)
 	wd.add_theme_color_override("font_color", COL_MUTED)
 	wd.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -316,12 +411,53 @@ func _build_ui() -> void:
 	composer.add_theme_stylebox_override("panel", _style_box(COL_BAR, COL_BORDER, 0, 10, 8, 1))
 	_root_vbox.add_child(composer)
 
+	var comp_v := VBoxContainer.new()
+	comp_v.add_theme_constant_override("separation", 6)
+	composer.add_child(comp_v)
+
+	_attachments_strip = HFlowContainer.new()
+	_attachments_strip.visible = false
+	_attachments_strip.add_theme_constant_override("h_separation", 8)
+	_attachments_strip.add_theme_constant_override("v_separation", 6)
+	comp_v.add_child(_attachments_strip)
+
+	var tool_bar := HFlowContainer.new()
+	tool_bar.add_theme_constant_override("h_separation", 6)
+	tool_bar.add_theme_constant_override("v_separation", 6)
+	comp_v.add_child(tool_bar)
+
+	_attach_btn = _make_chip_button("+ Img", COL_SURFACE_ALT)
+	_attach_btn.custom_minimum_size = Vector2(62, 34)
+	_attach_btn.tooltip_text = "Attach image(s) in memory only (not saved to disk)"
+	_attach_btn.pressed.connect(_open_attach_image_modal)
+	tool_bar.add_child(_attach_btn)
+
+	var at_btn := _make_chip_button("@ File", COL_SURFACE_ALT)
+	at_btn.custom_minimum_size = Vector2(64, 34)
+	at_btn.tooltip_text = "Insert a project file path (@res://...)"
+	at_btn.pressed.connect(_open_file_mention_modal)
+	tool_bar.add_child(at_btn)
+
+	var fix_err_btn := _make_chip_button("Fix Err", Color(0.28, 0.14, 0.15))
+	fix_err_btn.custom_minimum_size = Vector2(68, 34)
+	fix_err_btn.tooltip_text = "Scan for Godot parse/runtime errors and ask AI to fix them"
+	fix_err_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.25))
+	fix_err_btn.pressed.connect(_on_fix_error_chip_pressed)
+	tool_bar.add_child(fix_err_btn)
+
+	_undo_header_btn = _make_chip_button("Undo", COL_SURFACE)
+	_undo_header_btn.visible = false
+	_undo_header_btn.custom_minimum_size = Vector2(72, 34)
+	_undo_header_btn.tooltip_text = "Undo the AI's last file edit"
+	_undo_header_btn.pressed.connect(_undo_latest_snapshot)
+	tool_bar.add_child(_undo_header_btn)
+
 	var comp_h := HBoxContainer.new()
 	comp_h.add_theme_constant_override("separation", 8)
-	composer.add_child(comp_h)
+	comp_v.add_child(comp_h)
 
 	_input_edit = TextEdit.new()
-	_input_edit.placeholder_text = "Ask AI to build, inspect, or fix your Godot project..."
+	_input_edit.placeholder_text = "Ask AI... (type @ to attach a file path)"
 	_input_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_input_edit.custom_minimum_size = Vector2(0, 56)
 	_input_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -331,6 +467,7 @@ func _build_ui() -> void:
 	_input_edit.add_theme_color_override("font_color", COL_TEXT)
 	_input_edit.add_theme_color_override("font_placeholder_color", COL_MUTED)
 	_input_edit.gui_input.connect(_on_input_gui_input)
+	_input_edit.text_changed.connect(_on_input_text_changed)
 	comp_h.add_child(_input_edit)
 
 	var btn_col := VBoxContainer.new()
@@ -387,6 +524,28 @@ func _build_ui() -> void:
 	_modal_host.mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal_host.add_theme_stylebox_override("panel", _style_box(COL_BAR, COL_BORDER, 12, 14, 14, 1))
 	center_margin.add_child(_modal_host)
+
+	# -- Image Picker FileDialogs (device storage + res:// project) --
+	var img_filters := PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp ; Images"])
+	_img_dialog_fs = FileDialog.new()
+	_img_dialog_fs.file_mode = FileDialog.FILE_MODE_OPEN_FILES
+	_img_dialog_fs.access = FileDialog.ACCESS_FILESYSTEM
+	_img_dialog_fs.use_native_dialog = false
+	_img_dialog_fs.title = "Pick Image(s) from Device"
+	_img_dialog_fs.filters = img_filters
+	_img_dialog_fs.files_selected.connect(_on_images_selected)
+	_img_dialog_fs.file_selected.connect(func(p: String) -> void: _on_images_selected(PackedStringArray([p])))
+	add_child(_img_dialog_fs)
+
+	_img_dialog_res = FileDialog.new()
+	_img_dialog_res.file_mode = FileDialog.FILE_MODE_OPEN_FILES
+	_img_dialog_res.access = FileDialog.ACCESS_RESOURCES
+	_img_dialog_res.use_native_dialog = false
+	_img_dialog_res.title = "Pick Image(s) from Project (res://)"
+	_img_dialog_res.filters = img_filters
+	_img_dialog_res.files_selected.connect(_on_images_selected)
+	_img_dialog_res.file_selected.connect(func(p: String) -> void: _on_images_selected(PackedStringArray([p])))
+	add_child(_img_dialog_res)
 
 
 func _on_input_gui_input(event: InputEvent) -> void:
@@ -524,6 +683,8 @@ func _start_new_chat() -> void:
 	_last_saved_tokens = 0
 	_last_prompt_tokens = 0
 	_total_session_tokens = 0
+	_pending_attachments.clear()
+	_refresh_attachments_strip()
 	_settings["active_chat_id"] = _chat_id
 	MCPAIStoreRef.save_settings(_settings)
 	_rebuild_feed()
@@ -544,8 +705,11 @@ func _on_send_pressed() -> void:
 	if _running_loop:
 		return
 	var text := _input_edit.text.strip_edges()
-	if text.is_empty():
+	var atts: Array = _pending_attachments.duplicate(true)
+	if text.is_empty() and atts.is_empty():
 		return
+	if text.is_empty() and not atts.is_empty():
+		text = "Please inspect the attached image(s)."
 
 	var base_url := str(_settings.get("base_url", "")).strip_edges()
 	var api_key := str(_settings.get("api_key", "")).strip_edges()
@@ -556,25 +720,41 @@ func _on_send_pressed() -> void:
 		return
 
 	_input_edit.text = ""
+	_last_input_text_len = 0
+	_pending_attachments.clear()
+	_refresh_attachments_strip()
+
 	if _display_entries.is_empty():
 		_chat_title = text.left(42) + ("..." if text.length() > 42 else "")
 
-	var user_entry := {"kind": "user", "text": text}
+	var user_entry: Dictionary = {"kind": "user", "text": text}
+	var api_user: Dictionary = {"role": "user", "content": text}
+	if not atts.is_empty():
+		user_entry["attachments"] = atts
+		api_user["attachments"] = atts
 	_display_entries.append(user_entry)
-	_api_messages.append({"role": "user", "content": text})
-	_append_user_card(text)
+	_api_messages.append(api_user)
+	_append_user_card(text, atts)
 	_persist_chat()
 
 	_user_scrolled_up = false
 	_cancel_requested = false
 	_step_count = 0
 	_set_busy(true)
+
+	# Automatically compact older turns before sending when chat grows large (keeps last 8 msgs verbatim).
+	if bool(_settings.get("auto_compact", true)) and _should_auto_compact():
+		_pending_send_after_compact = true
+		_start_compact_request(true)
+		return
+
 	_dispatch_next_llm_turn()
 
 
 func _on_stop_pressed() -> void:
 	_cancel_requested = true
 	_compacting_chat = false
+	_pending_send_after_compact = false
 	if _waiting_tool_approval:
 		_waiting_tool_approval = false
 		_tool_approval_decided.emit("cancel")
@@ -644,15 +824,103 @@ func _build_request_messages() -> Array:
 		slice.append(_api_messages[i])
 
 	_last_saved_tokens = 0
+	var working: Array = slice
 	if bool(_settings.get("smart_token_saver", true)):
 		var compacted := _compact_messages_for_request(slice)
-		for cm in compacted["messages"]:
-			out.append(cm)
+		working = compacted["messages"]
 		_last_saved_tokens = int(int(compacted["saved_chars"]) / 4)
-	else:
-		for sm in slice:
-			out.append(sm)
+
+	var mat := _materialize_multimodal_messages(working)
+	for mm in mat["messages"]:
+		out.append(mm)
+	_last_saved_tokens += int(mat["saved_img_tokens"])
 	return out
+
+
+func _materialize_multimodal_messages(messages: Array) -> Dictionary:
+	# Find user messages with image attachments so Smart Token Saver keeps only the newest N turns as full images.
+	var img_msg_indices: Array[int] = []
+	for i in range(messages.size()):
+		var mv: Variant = messages[i]
+		if typeof(mv) != TYPE_DICTIONARY:
+			continue
+		var m: Dictionary = mv
+		if str(m.get("role", "")) == "user" and typeof(m.get("attachments", null)) == TYPE_ARRAY:
+			var atts: Array = m["attachments"]
+			if not atts.is_empty():
+				img_msg_indices.append(i)
+
+	var smart_saver := bool(_settings.get("smart_token_saver", true))
+	var keep_set: Dictionary = {}
+	if not smart_saver:
+		for idx in img_msg_indices:
+			keep_set[idx] = true
+	else:
+		var cutoff := maxi(0, img_msg_indices.size() - KEEP_RECENT_IMAGE_TURNS)
+		for k in range(cutoff, img_msg_indices.size()):
+			keep_set[img_msg_indices[k]] = true
+
+	var saved_img_tokens := 0
+	var out: Array = []
+	for i in range(messages.size()):
+		var mv: Variant = messages[i]
+		if typeof(mv) != TYPE_DICTIONARY:
+			out.append(mv)
+			continue
+		var m: Dictionary = mv
+		if str(m.get("role", "")) != "user" or typeof(m.get("attachments", null)) != TYPE_ARRAY:
+			out.append(m)
+			continue
+		var atts: Array = m["attachments"]
+		if atts.is_empty():
+			out.append({"role": "user", "content": str(m.get("content", ""))})
+			continue
+
+		var text_body := str(m.get("content", ""))
+		if not keep_set.has(i):
+			var omitted_notes: Array[String] = []
+			for att_v in atts:
+				if typeof(att_v) == TYPE_DICTIONARY:
+					var ad: Dictionary = att_v
+					omitted_notes.append("[Earlier image: %s (%dx%d) — omitted from older turn to save tokens]" % [
+						str(ad.get("name", "image")),
+						int(ad.get("width", 0)),
+						int(ad.get("height", 0)),
+					])
+					saved_img_tokens += EST_IMAGE_TOKENS
+			var merged := text_body
+			if not omitted_notes.is_empty():
+				merged = (text_body + "\n" if not text_body.is_empty() else "") + "\n".join(omitted_notes)
+			out.append({"role": "user", "content": merged})
+			continue
+
+		# Build OpenAI-compatible multimodal content parts for vision models.
+		var parts: Array = []
+		if not text_body.is_empty():
+			parts.append({"type": "text", "text": text_body})
+		var missing_notes: Array[String] = []
+		for att_v in atts:
+			if typeof(att_v) != TYPE_DICTIONARY:
+				continue
+			var ad: Dictionary = att_v
+			var data_url := MCPAIStoreRef.get_image_data_url(ad)
+			if not data_url.is_empty():
+				parts.append({
+					"type": "image_url",
+					"image_url": {"url": data_url},
+				})
+			else:
+				missing_notes.append("[Image not cached on disk: %s]" % str(ad.get("name", "image")))
+		if not missing_notes.is_empty():
+			parts.append({"type": "text", "text": "\n".join(missing_notes)})
+		if parts.is_empty():
+			out.append({"role": "user", "content": text_body})
+		elif parts.size() == 1 and str((parts[0] as Dictionary).get("type", "")) == "text":
+			out.append({"role": "user", "content": str((parts[0] as Dictionary).get("text", ""))})
+		else:
+			out.append({"role": "user", "content": parts})
+
+	return {"messages": out, "saved_img_tokens": saved_img_tokens}
 
 
 func _compact_messages_for_request(messages: Array) -> Dictionary:
@@ -769,9 +1037,27 @@ static func _summarize_old_tool_result(tname: String, raw_content: String) -> St
 
 static func _estimate_messages_tokens(messages: Array) -> int:
 	var chars := 0
+	var img_tokens := 0
 	for m in messages:
+		if typeof(m) == TYPE_DICTIONARY:
+			var md: Dictionary = m
+			var c_var: Variant = md.get("content", null)
+			if typeof(c_var) == TYPE_ARRAY:
+				for p_var in (c_var as Array):
+					if typeof(p_var) == TYPE_DICTIONARY:
+						var pd: Dictionary = p_var
+						if str(pd.get("type", "")) == "image_url":
+							img_tokens += EST_IMAGE_TOKENS
+						else:
+							chars += JSON.stringify(pd).length()
+				continue
+			var atts_var: Variant = md.get("attachments", null)
+			if typeof(atts_var) == TYPE_ARRAY:
+				img_tokens += (atts_var as Array).size() * EST_IMAGE_TOKENS
+				chars += str(c_var).length()
+				continue
 		chars += JSON.stringify(m).length()
-	return maxi(1, int(chars / 4))
+	return maxi(1, int(chars / 4) + img_tokens)
 
 
 func _build_system_prompt() -> String:
@@ -780,7 +1066,7 @@ func _build_system_prompt() -> String:
 	# Static prefix FIRST so OpenAI/DeepSeek/Gemini/OpenRouter prompt caching hits reliably (50-90% cheaper input tokens).
 	parts.append(
 		"You are an embedded Godot 4.8 Android coding assistant running directly inside the editor with in-process MCP tool access.\n" +
-		"Keep responses concise and easy to read on a mobile screen. Call tools directly when inspecting or modifying the project."
+		"Keep responses concise and easy to read on a mobile screen. Call tools directly when inspecting or modifying the project. When the user writes @res://path, inspect that exact file directly."
 	)
 
 	var enabled_ids: Array = _settings.get("enabled_skills", [])
@@ -968,14 +1254,20 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 
 	if _compacting_chat:
 		_compacting_chat = false
+		var resume_send := _pending_send_after_compact
+		_pending_send_after_compact = false
 		var summary_txt := str(message.get("content", "")).strip_edges()
 		if summary_txt.is_empty():
+			if resume_send:
+				_set_status("Auto-compact skipped; sending message...", COL_MUTED)
+				_dispatch_next_llm_turn()
+				return
 			_set_busy(false)
 			_set_status("Compact failed: model returned empty summary.", COL_WARN)
 			return
 		var before_tok := _estimate_messages_tokens(_api_messages)
 		var tail: Array = []
-		var tail_start := maxi(0, _api_messages.size() - 4)
+		var tail_start := maxi(0, _api_messages.size() - AUTO_COMPACT_KEEP_TAIL)
 		while tail_start < _api_messages.size() and str((_api_messages[tail_start] as Dictionary).get("role", "")) == "tool":
 			tail_start += 1
 		for i in range(tail_start, _api_messages.size()):
@@ -989,10 +1281,14 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 		_api_messages = compacted_history
 		var after_tok := _estimate_messages_tokens(_api_messages)
 		_persist_chat()
-		_append_notice_card("Chat context compacted: ~%d → ~%d tokens (UI history preserved above)." % [before_tok, after_tok], COL_OK)
-		_set_busy(false)
-		_set_status("Compacted (~%d → ~%d tok)." % [before_tok, after_tok], COL_OK)
+		var lbl_prefix := "Auto-compacted" if resume_send else "Chat context compacted"
+		_append_notice_card("%s: ~%d -> ~%d tok (last %d msgs kept verbatim)." % [lbl_prefix, before_tok, after_tok, tail.size()], COL_OK)
 		_request_scroll_bottom()
+		if resume_send:
+			_dispatch_next_llm_turn()
+			return
+		_set_busy(false)
+		_set_status("Compacted (~%d -> ~%d tok)." % [before_tok, after_tok], COL_OK)
 		return
 
 	var content := str(message.get("content", ""))
@@ -1055,27 +1351,71 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 	_execute_tool_calls_async(tool_calls)
 
 
+func _should_auto_compact() -> bool:
+	if _api_messages.size() < AUTO_COMPACT_MIN_MESSAGES:
+		return false
+	if _api_messages.size() >= AUTO_COMPACT_HARD_MESSAGES:
+		return true
+	var threshold := maxi(4000, int(_settings.get("auto_compact_tokens", 14000)))
+	return _estimate_messages_tokens(_api_messages) >= threshold
+
+
 func _on_compact_chat_pressed() -> void:
 	if _running_loop:
 		_set_status("Wait for the current turn to finish before compacting.", COL_WARN)
 		return
-	if _api_messages.size() < 6:
+	if _api_messages.size() <= AUTO_COMPACT_KEEP_TAIL + 2:
 		_set_status("Chat is already short — nothing to compact yet.", COL_MUTED)
 		return
+	_pending_send_after_compact = false
+	_start_compact_request(false)
+
+
+func _start_compact_request(is_auto: bool) -> void:
 	var base_url := str(_settings.get("base_url", "")).strip_edges()
 	var api_key := str(_settings.get("api_key", "")).strip_edges()
 	var is_local := base_url.begins_with("http://127.0.0.1") or base_url.begins_with("http://localhost")
 	if base_url.is_empty() or (api_key.is_empty() and not is_local):
-		_open_settings_modal()
+		if is_auto:
+			_pending_send_after_compact = false
+			_dispatch_next_llm_turn()
+		else:
+			_open_settings_modal()
 		return
 
+	# Compact only the older portion BEFORE the verbatim tail so recent edits/errors stay 100% intact.
+	var cut := maxi(2, _api_messages.size() - AUTO_COMPACT_KEEP_TAIL)
+	while cut < _api_messages.size() and str((_api_messages[cut] as Dictionary).get("role", "")) == "tool":
+		cut += 1
+	var older_slice: Array = []
+	for i in range(cut):
+		older_slice.append(_api_messages[i])
+
 	var transcript_lines: Array[String] = []
-	for msg_var in _build_request_messages().slice(1):
+	for msg_var in older_slice:
 		if typeof(msg_var) != TYPE_DICTIONARY:
 			continue
 		var m: Dictionary = msg_var
 		var role := str(m.get("role", "user")).to_upper()
-		var body_txt := str(m.get("content", "")).strip_edges()
+		var content_var: Variant = m.get("content", "")
+		var body_txt := ""
+		if typeof(content_var) == TYPE_ARRAY:
+			var t_parts: Array[String] = []
+			var img_count := 0
+			for p_var in (content_var as Array):
+				if typeof(p_var) == TYPE_DICTIONARY:
+					var pd: Dictionary = p_var
+					if str(pd.get("type", "")) == "image_url":
+						img_count += 1
+					elif str(pd.get("type", "")) == "text":
+						t_parts.append(str(pd.get("text", "")))
+			if img_count > 0:
+				t_parts.append("[%d image(s) attached]" % img_count)
+			body_txt = " ".join(t_parts).strip_edges()
+		else:
+			body_txt = str(content_var).strip_edges()
+			if typeof(m.get("attachments", null)) == TYPE_ARRAY and not (m["attachments"] as Array).is_empty():
+				body_txt += " [%d image(s) attached]" % (m["attachments"] as Array).size()
 		if not body_txt.is_empty():
 			transcript_lines.append("%s: %s" % [role, body_txt.left(1200)])
 		var tcs: Variant = m.get("tool_calls", [])
@@ -1090,7 +1430,7 @@ func _on_compact_chat_pressed() -> void:
 	var compact_prompt: Array = [
 		{
 			"role": "system",
-			"content": "Create a concise, lossless technical handoff summary of this Godot 4.8 Android coding chat so work can continue with zero lost accuracy. Include ONLY factual bullet points: (1) Project/scene state, (2) Files created/edited & exact changes, (3) Errors/bugs still open with exact paths/lines, (4) User constraints/preferences, (5) Next step. No fluff.",
+			"content": "Create a concise, lossless technical handoff summary of the OLDER part of this Godot 4.8 Android coding chat so work continues with ZERO lost accuracy. Include ONLY factual bullet points: (1) Project/scene state, (2) Files created/edited & exact changes, (3) Errors/bugs still open with exact paths/lines, (4) User constraints/preferences, (5) Decisions made. No fluff.",
 		},
 		{
 			"role": "user",
@@ -1102,7 +1442,7 @@ func _on_compact_chat_pressed() -> void:
 	_compacting_chat = true
 	_testing_connection = false
 	_set_busy(true)
-	_set_status("Compacting chat context to save tokens...", COL_ACCENT)
+	_set_status("Auto-compacting older history to save tokens..." if is_auto else "Compacting chat context to save tokens...", COL_ACCENT)
 	_client.send_chat(
 		base_url,
 		api_key,
@@ -1177,6 +1517,7 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 			_request_scroll_bottom()
 			continue
 		else:
+			var pending_snap := _capture_undo_snapshot(tool_name, parsed_args)
 			res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
 			var wait_start := Time.get_ticks_msec()
 			while (
@@ -1189,6 +1530,12 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 			):
 				await get_tree().process_frame
 				res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
+
+			if not pending_snap.is_empty():
+				var did_ok: bool = bool(res_dict["ok"]) if res_dict.has("ok") else not res_dict.has("error")
+				if did_ok:
+					var uid := _commit_undo_snapshot(pending_snap)
+					tool_entry["undo_id"] = uid
 
 		var ok: bool = bool(res_dict["ok"]) if res_dict.has("ok") else not res_dict.has("error")
 		var res_str := JSON.stringify(res_dict)
@@ -1355,6 +1702,17 @@ func _on_request_failed(error_message: String, status_code: int) -> void:
 		_testing_connection = false
 		_set_settings_status("Failed: %s" % error_message, COL_ERR)
 		return
+	if _compacting_chat:
+		_compacting_chat = false
+		var resume_send := _pending_send_after_compact
+		_pending_send_after_compact = false
+		if resume_send:
+			_set_status("Auto-compact skipped; sending message...", COL_WARN)
+			_dispatch_next_llm_turn()
+			return
+		_set_busy(false)
+		_set_status("Compact failed: %s" % error_message.left(100), COL_WARN)
+		return
 	if _active_stream_label != null and str(_active_assistant_entry.get("text", "")).is_empty():
 		_display_entries.erase(_active_assistant_entry)
 		_rebuild_feed()
@@ -1381,7 +1739,8 @@ func _rebuild_feed() -> void:
 		var entry: Dictionary = entry_var
 		match str(entry.get("kind", "")):
 			"user":
-				_append_user_card(str(entry.get("text", "")))
+				var u_atts: Array = entry.get("attachments", []) if typeof(entry.get("attachments", null)) == TYPE_ARRAY else []
+				_append_user_card(str(entry.get("text", "")), u_atts)
 			"assistant":
 				_append_assistant_card(entry, false)
 			"tool":
@@ -1391,47 +1750,74 @@ func _rebuild_feed() -> void:
 	_request_scroll_bottom()
 
 
-func _append_user_card(text: String) -> void:
+func _append_user_card(text: String, attachments: Array = []) -> void:
 	_empty_state.visible = false
 	var row := HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.mouse_filter = Control.MOUSE_FILTER_PASS
 	_messages_vbox.add_child(row)
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.size_flags_stretch_ratio = 0.16
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card.size_flags_stretch_ratio = 0.84
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	card.add_theme_stylebox_override("panel", _style_box(COL_USER_BG, COL_USER_BORDER, 10, 12, 9, 1))
 	row.add_child(card)
 
-	var lbl := Label.new()
-	lbl.text = text
-	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl.add_theme_font_size_override("font_size", 13)
-	lbl.add_theme_color_override("font_color", COL_TEXT)
-	card.add_child(lbl)
+	var v := VBoxContainer.new()
+	v.mouse_filter = Control.MOUSE_FILTER_PASS
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+
+	if not attachments.is_empty():
+		var img_flow := HFlowContainer.new()
+		img_flow.mouse_filter = Control.MOUSE_FILTER_PASS
+		img_flow.add_theme_constant_override("h_separation", 6)
+		img_flow.add_theme_constant_override("v_separation", 6)
+		v.add_child(img_flow)
+		for att_v in attachments:
+			if typeof(att_v) != TYPE_DICTIONARY:
+				continue
+			var ad: Dictionary = att_v
+			var thumb := _make_image_thumb_button(ad, Vector2(124, 124))
+			img_flow.add_child(thumb)
+
+	if not text.is_empty():
+		var lbl := Label.new()
+		lbl.text = text
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.add_theme_font_size_override("font_size", 13)
+		lbl.add_theme_color_override("font_color", COL_TEXT)
+		v.add_child(lbl)
 
 
 func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 	_empty_state.visible = false
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	card.add_theme_stylebox_override("panel", _style_box(COL_SURFACE, COL_BORDER, 10, 12, 10, 1))
 	_messages_vbox.add_child(card)
 
 	var v := VBoxContainer.new()
+	v.mouse_filter = Control.MOUSE_FILTER_PASS
 	v.add_theme_constant_override("separation", 6)
 	card.add_child(v)
 
 	var top_h := HBoxContainer.new()
+	top_h.mouse_filter = Control.MOUSE_FILTER_PASS
 	v.add_child(top_h)
 
 	var role_lbl := Label.new()
 	role_lbl.text = "AI"
+	role_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	role_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	role_lbl.add_theme_font_size_override("font_size", 11)
 	role_lbl.add_theme_color_override("font_color", COL_ACCENT)
@@ -1440,9 +1826,12 @@ func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 	var copy_btn := Button.new()
 	copy_btn.text = "Copy"
 	copy_btn.flat = true
+	copy_btn.mouse_filter = Control.MOUSE_FILTER_PASS
 	copy_btn.add_theme_font_size_override("font_size", 11)
 	copy_btn.add_theme_color_override("font_color", COL_MUTED)
 	copy_btn.pressed.connect(func() -> void:
+		if _is_scroll_tap_suppressed():
+			return
 		DisplayServer.clipboard_set(str(entry.get("text", "")))
 		_set_status("Copied message to clipboard.", COL_OK)
 	)
@@ -1453,6 +1842,7 @@ func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 	var think_btn := Button.new()
 	think_btn.text = "Thinking (%d chars) — tap to toggle" % reasoning.length()
 	think_btn.visible = not reasoning.is_empty()
+	think_btn.mouse_filter = Control.MOUSE_FILTER_PASS
 	think_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	think_btn.add_theme_font_size_override("font_size", 11)
 	think_btn.add_theme_color_override("font_color", COL_MUTED)
@@ -1462,18 +1852,22 @@ func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 	var think_lbl := Label.new()
 	think_lbl.text = reasoning
 	think_lbl.visible = false
+	think_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	think_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	think_lbl.add_theme_font_size_override("font_size", 11)
 	think_lbl.add_theme_color_override("font_color", COL_MUTED)
 	v.add_child(think_lbl)
 
 	think_btn.pressed.connect(func() -> void:
+		if _is_scroll_tap_suppressed():
+			return
 		think_lbl.visible = not think_lbl.visible
 	)
 
 	var body_lbl := Label.new()
 	body_lbl.text = str(entry.get("text", ""))
 	body_lbl.visible = not body_lbl.text.is_empty() or is_live
+	body_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	body_lbl.add_theme_font_size_override("font_size", 13)
 	body_lbl.add_theme_color_override("font_color", COL_TEXT)
@@ -1489,30 +1883,59 @@ func _append_tool_card(entry: Dictionary) -> Dictionary:
 	_empty_state.visible = false
 	var card := PanelContainer.new()
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	_messages_vbox.add_child(card)
 
 	var v := VBoxContainer.new()
+	v.mouse_filter = Control.MOUSE_FILTER_PASS
 	v.add_theme_constant_override("separation", 6)
 	card.add_child(v)
+
+	var head_h := HBoxContainer.new()
+	head_h.mouse_filter = Control.MOUSE_FILTER_PASS
+	head_h.add_theme_constant_override("separation", 6)
+	v.add_child(head_h)
 
 	var toggle_btn := Button.new()
 	toggle_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	toggle_btn.flat = true
+	toggle_btn.mouse_filter = Control.MOUSE_FILTER_PASS
+	toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	toggle_btn.add_theme_font_size_override("font_size", 12)
-	v.add_child(toggle_btn)
+	head_h.add_child(toggle_btn)
+
+	var undo_btn := _make_chip_button("Undo", Color(0.28, 0.21, 0.09))
+	undo_btn.visible = false
+	undo_btn.custom_minimum_size = Vector2(58, 28)
+	undo_btn.mouse_filter = Control.MOUSE_FILTER_PASS
+	undo_btn.add_theme_color_override("font_color", COL_WARN.lightened(0.25))
+	head_h.add_child(undo_btn)
 
 	var detail_lbl := Label.new()
 	detail_lbl.visible = false
+	detail_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	detail_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	detail_lbl.add_theme_font_size_override("font_size", 11)
 	detail_lbl.add_theme_color_override("font_color", COL_MUTED)
 	v.add_child(detail_lbl)
 
 	toggle_btn.pressed.connect(func() -> void:
+		if _is_scroll_tap_suppressed():
+			return
 		detail_lbl.visible = not detail_lbl.visible
 	)
 
-	var refs := {"card": card, "btn": toggle_btn, "detail": detail_lbl}
+	var refs := {"card": card, "btn": toggle_btn, "undo_btn": undo_btn, "detail": detail_lbl}
+	undo_btn.pressed.connect(func() -> void:
+		if _is_scroll_tap_suppressed():
+			return
+		var uid := int(entry.get("undo_id", 0))
+		if uid > 0 and _apply_undo_by_id(uid):
+			entry["status"] = "undone"
+			entry["undo_id"] = 0
+			_update_tool_card(refs, entry)
+			_persist_chat()
+	)
 	_update_tool_card(refs, entry)
 	return refs
 
@@ -1520,20 +1943,24 @@ func _append_tool_card(entry: Dictionary) -> Dictionary:
 func _update_tool_card(refs: Dictionary, entry: Dictionary) -> void:
 	var card: PanelContainer = refs["card"]
 	var btn: Button = refs["btn"]
+	var undo_btn: Button = refs["undo_btn"]
 	var detail: Label = refs["detail"]
 	var status := str(entry.get("status", "running"))
 	var tname := str(entry.get("name", "tool"))
-	var accent := COL_WARN if status == "running" else (COL_OK if status == "ok" else COL_ERR)
-	var tag := "RUN" if status == "running" else ("OK" if status == "ok" else "ERR")
+	var accent := COL_WARN if status == "running" else (COL_OK if status == "ok" else (COL_MUTED if status == "undone" else COL_ERR))
+	var tag := "RUN" if status == "running" else ("OK" if status == "ok" else ("UNDONE" if status == "undone" else "ERR"))
 	var sb := _style_box(Color(0.094, 0.122, 0.153), accent, 8, 10, 7, 1)
 	sb.border_width_left = 3
 	sb.border_color = accent
 	card.add_theme_stylebox_override("panel", sb)
 	var display_name := tname.replace("\r", " ").replace("\n", " ").strip_edges()
-	if display_name.length() > 48:
-		display_name = display_name.left(45) + "..."
+	if display_name.length() > 40:
+		display_name = display_name.left(37) + "..."
 	btn.text = "[%s]  %s" % [tag, display_name]
 	btn.add_theme_color_override("font_color", accent.lightened(0.2))
+	var uid := int(entry.get("undo_id", 0))
+	if undo_btn != null:
+		undo_btn.visible = uid > 0 and _has_undo_id(uid)
 	var res_txt := str(entry.get("result", ""))
 	detail.text = "Args:\n%s%s" % [
 		str(entry.get("args", "{}")),
@@ -1546,10 +1973,12 @@ func _append_notice_card(text: String, color: Color, persist: bool = true) -> vo
 	if persist:
 		_display_entries.append({"kind": "notice", "text": text, "color": "#" + color.to_html(false)})
 	var card := PanelContainer.new()
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	card.add_theme_stylebox_override("panel", _style_box(Color(0.11, 0.12, 0.14), color, 8, 10, 8, 1))
 	_messages_vbox.add_child(card)
 	var lbl := Label.new()
 	lbl.text = text
+	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", color.lightened(0.2))
@@ -1730,6 +2159,16 @@ func _open_settings_modal() -> void:
 	s_box.add_child(_settings_max_steps_spin)
 	num_row.add_child(s_box)
 
+	var img_box := VBoxContainer.new()
+	img_box.add_child(_field_label("Max Image px"))
+	_settings_img_dim_spin = SpinBox.new()
+	_settings_img_dim_spin.min_value = 512
+	_settings_img_dim_spin.max_value = 2048
+	_settings_img_dim_spin.step = 128
+	_settings_img_dim_spin.value = int(_settings.get("image_max_dim", 1280))
+	img_box.add_child(_settings_img_dim_spin)
+	num_row.add_child(img_box)
+
 	_settings_stream_check = CheckButton.new()
 	_settings_stream_check.text = "Stream responses live (SSE)"
 	_settings_stream_check.button_pressed = bool(_settings.get("stream", true))
@@ -1739,6 +2178,11 @@ func _open_settings_modal() -> void:
 	_settings_token_saver_check.text = "Smart Token Saver (prune old tool outputs & stale reads)"
 	_settings_token_saver_check.button_pressed = bool(_settings.get("smart_token_saver", true))
 	body.add_child(_settings_token_saver_check)
+
+	_settings_auto_compact_check = CheckButton.new()
+	_settings_auto_compact_check.text = "Auto-compact long chats (always keeps last 8 msgs)"
+	_settings_auto_compact_check.button_pressed = bool(_settings.get("auto_compact", true))
+	body.add_child(_settings_auto_compact_check)
 
 	_settings_status_label = Label.new()
 	_settings_status_label.text = ""
@@ -1784,6 +2228,8 @@ func _open_settings_modal() -> void:
 		_settings["max_steps"] = int(_settings_max_steps_spin.value)
 		_settings["stream"] = _settings_stream_check.button_pressed
 		_settings["smart_token_saver"] = _settings_token_saver_check.button_pressed
+		_settings["auto_compact"] = _settings_auto_compact_check.button_pressed
+		_settings["image_max_dim"] = int(_settings_img_dim_spin.value)
 		MCPAIStoreRef.save_settings(_settings)
 		_refresh_header_badges()
 		_close_modal()
@@ -2214,7 +2660,568 @@ func _open_server_modal() -> void:
 	updater.show_server_settings = false
 	body.add_child(updater)
 
+	body.add_child(HSeparator.new())
+	body.add_child(_field_label("Android Play Window / Embed Mode (Godot 4.8)"))
+	var es: EditorSettings = EditorInterface.get_editor_settings() if _ei == null else _ei.get_editor_settings()
+	var es_info_lines: Array[String] = []
+	var has_embed_key := false
+	var has_android_win_key := false
+	if es != null:
+		has_embed_key = es.has_setting("run/window_placement/game_embed_mode")
+		has_android_win_key = es.has_setting("run/window_placement/android_window")
+		if has_embed_key:
+			es_info_lines.append("game_embed_mode = %s" % str(es.get_setting("run/window_placement/game_embed_mode")))
+		if has_android_win_key:
+			es_info_lines.append("android_window = %s" % str(es.get_setting("run/window_placement/android_window")))
+	if es_info_lines.is_empty():
+		es_info_lines.append("Hidden in this Android build (Godot Android forces Single-Window Mode). Use Editor Settings -> Advanced -> Run -> Window Placement -> Android Window if visible.")
+	var es_lbl := Label.new()
+	es_lbl.text = "\n".join(es_info_lines)
+	es_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	es_lbl.add_theme_font_size_override("font_size", 11)
+	es_lbl.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(es_lbl)
+
+	if es != null and (has_embed_key or has_android_win_key):
+		var win_btn := _make_chip_button("Apply Recommended Play Window Mode", COL_SURFACE_ALT)
+		win_btn.pressed.connect(func() -> void:
+			var changed: Array[String] = []
+			if has_embed_key:
+				es.set_setting("run/window_placement/game_embed_mode", -1)
+				changed.append("game_embed_mode = -1 (disabled)")
+			if has_android_win_key:
+				es.set_setting("run/window_placement/android_window", 1)
+				changed.append("android_window = 1 (Same as Editor)")
+			es_lbl.text = "Updated: " + ", ".join(changed)
+			es_lbl.add_theme_color_override("font_color", COL_OK.lightened(0.2))
+		)
+		body.add_child(win_btn)
+
 	_refresh_server_badge()
+
+
+# --- Image Attachments (MEMORY-ONLY, zero disk caching) ---
+
+func _open_attach_image_modal() -> void:
+	var body := _open_modal("Attach Image (No Disk Cache)")
+
+	var info := Label.new()
+	info.text = "Images are kept in memory only (never saved or cached on your phone). Auto-resized to max %d px to save RAM & tokens." % int(_settings.get("image_max_dim", 1280))
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.add_theme_font_size_override("font_size", 11)
+	info.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(info)
+
+	var remaining := MAX_IMAGES_PER_MESSAGE - _pending_attachments.size()
+	if remaining <= 0:
+		var lim := Label.new()
+		lim.text = "Limit reached (%d images per message). Remove one or send your message first." % MAX_IMAGES_PER_MESSAGE
+		lim.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lim.add_theme_color_override("font_color", COL_WARN)
+		body.add_child(lim)
+		return
+
+	var dev_btn := Button.new()
+	dev_btn.text = "Pick from Device / Downloads"
+	dev_btn.custom_minimum_size = Vector2(0, 44)
+	dev_btn.add_theme_stylebox_override("normal", _style_box(COL_ACCENT, COL_ACCENT, 8, 12, 8, 0))
+	dev_btn.add_theme_color_override("font_color", Color.WHITE)
+	dev_btn.pressed.connect(func() -> void:
+		_close_modal()
+		if _img_dialog_fs != null:
+			for candidate in ["/storage/emulated/0/Pictures", "/storage/emulated/0/DCIM/Screenshots", "/storage/emulated/0/Download", "/storage/emulated/0"]:
+				if DirAccess.dir_exists_absolute(candidate):
+					_img_dialog_fs.current_dir = candidate
+					break
+			_img_dialog_fs.popup_centered_ratio(0.92)
+	)
+	body.add_child(dev_btn)
+
+	var res_btn := Button.new()
+	res_btn.text = "Pick from Project (res://)"
+	res_btn.custom_minimum_size = Vector2(0, 44)
+	res_btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE_ALT, COL_BORDER, 8, 12, 8, 1))
+	res_btn.add_theme_color_override("font_color", COL_TEXT)
+	res_btn.pressed.connect(func() -> void:
+		_close_modal()
+		if _img_dialog_res != null:
+			_img_dialog_res.current_dir = "res://"
+			_img_dialog_res.popup_centered_ratio(0.92)
+	)
+	body.add_child(res_btn)
+
+	var clip_btn := Button.new()
+	clip_btn.text = "Paste Image from Clipboard"
+	clip_btn.custom_minimum_size = Vector2(0, 44)
+	clip_btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE_ALT, COL_BORDER, 8, 12, 8, 1))
+	clip_btn.add_theme_color_override("font_color", COL_TEXT)
+	clip_btn.pressed.connect(func() -> void:
+		_close_modal()
+		_paste_image_from_clipboard()
+	)
+	body.add_child(clip_btn)
+
+	var tip := Label.new()
+	tip.text = "Up to %d images per message (%d left). Supports PNG, JPG, WEBP, BMP. Zero files written to storage." % [MAX_IMAGES_PER_MESSAGE, remaining]
+	tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tip.add_theme_font_size_override("font_size", 11)
+	tip.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(tip)
+
+
+func _on_images_selected(paths: PackedStringArray) -> void:
+	var max_dim := int(_settings.get("image_max_dim", 1280))
+	var added := 0
+	var errors: Array[String] = []
+	for p in paths:
+		if _pending_attachments.size() >= MAX_IMAGES_PER_MESSAGE:
+			errors.append("Max %d images per message reached." % MAX_IMAGES_PER_MESSAGE)
+			break
+		var encoded: Dictionary = MCPAIStoreRef.encode_image_from_path(p, max_dim)
+		if bool(encoded.get("ok", false)):
+			_pending_attachments.append(encoded)
+			added += 1
+		else:
+			errors.append(str(encoded.get("error", "Failed to load image.")))
+	_refresh_attachments_strip()
+	if added > 0 and errors.is_empty():
+		_set_status("Attached %d image(s) in memory (not cached)." % added, COL_OK)
+	elif not errors.is_empty():
+		_set_status("Image: %s" % errors[0], COL_WARN)
+
+
+func _paste_image_from_clipboard() -> void:
+	if _pending_attachments.size() >= MAX_IMAGES_PER_MESSAGE:
+		_set_status("Max %d images per message reached." % MAX_IMAGES_PER_MESSAGE, COL_WARN)
+		return
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		_set_status("Clipboard images are not supported on this display.", COL_WARN)
+		return
+	if not DisplayServer.clipboard_has_image():
+		_set_status("No image found in clipboard.", COL_WARN)
+		return
+	var img := DisplayServer.clipboard_get_image()
+	if img == null or img.is_empty():
+		_set_status("Clipboard image was empty.", COL_WARN)
+		return
+	var encoded: Dictionary = MCPAIStoreRef.encode_image_memory(img, "clipboard", int(_settings.get("image_max_dim", 1280)))
+	if bool(encoded.get("ok", false)):
+		_pending_attachments.append(encoded)
+		_refresh_attachments_strip()
+		_set_status("Pasted image (%dx%d) in memory." % [int(encoded.get("width", 0)), int(encoded.get("height", 0))], COL_OK)
+	else:
+		_set_status(str(encoded.get("error", "Failed to encode clipboard image.")), COL_ERR)
+
+
+func _refresh_attachments_strip() -> void:
+	if _attachments_strip == null or not is_instance_valid(_attachments_strip):
+		return
+	for ch in _attachments_strip.get_children():
+		ch.queue_free()
+	_attachments_strip.visible = not _pending_attachments.is_empty()
+	if _attach_btn != null and is_instance_valid(_attach_btn):
+		_attach_btn.text = "+ Img" if _pending_attachments.is_empty() else ("Img (%d)" % _pending_attachments.size())
+
+	for i in range(_pending_attachments.size()):
+		var ad: Dictionary = _pending_attachments[i]
+		var chip := PanelContainer.new()
+		chip.add_theme_stylebox_override("panel", _style_box(COL_SURFACE, COL_BORDER, 8, 6, 6, 1))
+		_attachments_strip.add_child(chip)
+
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		chip.add_child(row)
+
+		var thumb := _make_image_thumb_button(ad, Vector2(46, 46))
+		row.add_child(thumb)
+
+		var meta_v := VBoxContainer.new()
+		meta_v.alignment = BoxContainer.ALIGNMENT_CENTER
+		meta_v.add_theme_constant_override("separation", 2)
+		row.add_child(meta_v)
+
+		var nm := str(ad.get("name", "image"))
+		if nm.length() > 16:
+			nm = nm.left(13) + "..."
+		var name_lbl := Label.new()
+		name_lbl.text = nm
+		name_lbl.add_theme_font_size_override("font_size", 11)
+		name_lbl.add_theme_color_override("font_color", COL_TEXT)
+		meta_v.add_child(name_lbl)
+
+		var kb := int(round(float(int(ad.get("bytes", 0))) / 1024.0))
+		var dim_lbl := Label.new()
+		dim_lbl.text = "%dx%d • %d KB" % [int(ad.get("width", 0)), int(ad.get("height", 0)), maxi(1, kb)]
+		dim_lbl.add_theme_font_size_override("font_size", 10)
+		dim_lbl.add_theme_color_override("font_color", COL_MUTED)
+		meta_v.add_child(dim_lbl)
+
+		var rm_btn := Button.new()
+		rm_btn.text = "x"
+		rm_btn.custom_minimum_size = Vector2(26, 26)
+		rm_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		rm_btn.add_theme_font_size_override("font_size", 12)
+		rm_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.2))
+		rm_btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE_ALT, COL_BORDER, 6, 4, 2, 1))
+		var idx := i
+		rm_btn.pressed.connect(func() -> void:
+			if idx >= 0 and idx < _pending_attachments.size():
+				_pending_attachments.remove_at(idx)
+				_refresh_attachments_strip()
+		)
+		row.add_child(rm_btn)
+
+
+func _make_image_thumb_button(att: Dictionary, box_size: Vector2) -> Button:
+	var btn := Button.new()
+	btn.custom_minimum_size = box_size
+	btn.clip_contents = true
+	btn.flat = false
+	btn.mouse_filter = Control.MOUSE_FILTER_PASS
+	btn.add_theme_stylebox_override("normal", _style_box(Color(0.08, 0.1, 0.13), COL_BORDER, 6, 2, 2, 1))
+	btn.add_theme_stylebox_override("hover", _style_box(Color(0.08, 0.1, 0.13), COL_ACCENT, 6, 2, 2, 1))
+	btn.tooltip_text = "%s (%dx%d)" % [str(att.get("name", "image")), int(att.get("width", 0)), int(att.get("height", 0))]
+
+	var tex_var: Variant = att.get("texture", null)
+	if tex_var is Texture2D:
+		var tr := TextureRect.new()
+		tr.texture = tex_var as Texture2D
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		btn.add_child(tr)
+	else:
+		btn.text = "Sent\n%dx%d" % [int(att.get("width", 0)), int(att.get("height", 0))]
+		btn.add_theme_font_size_override("font_size", 10)
+		btn.add_theme_color_override("font_color", COL_MUTED)
+
+	var att_copy := att.duplicate(false)
+	btn.pressed.connect(func() -> void:
+		if _is_scroll_tap_suppressed():
+			return
+		_open_image_preview_modal(att_copy)
+	)
+	return btn
+
+
+func _open_image_preview_modal(att: Dictionary) -> void:
+	var title_txt := str(att.get("name", "Image Preview"))
+	var body := _open_modal(title_txt)
+
+	var kb := int(round(float(int(att.get("bytes", 0))) / 1024.0))
+	var meta := Label.new()
+	meta.text = "%dx%d px  •  %s  •  ~%d KB  (in memory only — not cached)" % [
+		int(att.get("width", 0)),
+		int(att.get("height", 0)),
+		str(att.get("mime", "image/jpeg")),
+		maxi(1, kb),
+	]
+	meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	meta.add_theme_font_size_override("font_size", 11)
+	meta.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(meta)
+
+	var tex_var: Variant = att.get("texture", null)
+	if tex_var is Texture2D:
+		var tr := TextureRect.new()
+		tr.texture = tex_var as Texture2D
+		tr.expand_mode = TextureRect.EXPAND_FIT_WIDTH_PROPORTIONAL
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tr.custom_minimum_size = Vector2(0, 320)
+		tr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		body.add_child(tr)
+	else:
+		var err_lbl := Label.new()
+		err_lbl.text = "Image was sent in an earlier session and was not cached to disk to save storage."
+		err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		err_lbl.add_theme_color_override("font_color", COL_MUTED)
+		body.add_child(err_lbl)
+
+
+# --- Touch Tap Helper ---
+
+func _is_scroll_tap_suppressed() -> bool:
+	return _touch_dragging or Time.get_ticks_msec() < _suppress_card_tap_until_ms
+
+
+# --- @file Mentions ---
+
+func _on_input_text_changed() -> void:
+	if _input_edit == null:
+		return
+	var cur := _input_edit.text
+	var cur_len := cur.length()
+	if cur_len == _last_input_text_len + 1:
+		var col := _input_edit.get_caret_column()
+		var line_idx := _input_edit.get_caret_line()
+		var line_txt := _input_edit.get_line(line_idx)
+		if col > 0 and col <= line_txt.length() and line_txt[col - 1] == "@":
+			var prev_ok := col == 1 or line_txt[col - 2] in [" ", "\t", "\n", "(", "["]
+			if prev_ok:
+				_last_input_text_len = cur_len
+				_open_file_mention_modal(true)
+				return
+	_last_input_text_len = cur_len
+
+
+func _collect_project_files(dir_path: String, out: Array[String], limit: int = 300) -> void:
+	if out.size() >= limit:
+		return
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return
+	d.list_dir_begin()
+	var fname := d.get_next()
+	while not fname.is_empty() and out.size() < limit:
+		if fname.begins_with("."):
+			fname = d.get_next()
+			continue
+		var full := dir_path.path_join(fname)
+		if d.current_is_dir():
+			if fname in ["addons", ".godot", ".git", "node_modules"]:
+				fname = d.get_next()
+				continue
+			_collect_project_files(full, out, limit)
+		else:
+			var ext := fname.get_extension().to_lower()
+			if ext in ["gd", "tscn", "tres", "gdshader", "cfg", "json", "md", "txt", "svg", "png", "jpg", "webp"]:
+				out.append(full)
+		fname = d.get_next()
+	d.list_dir_end()
+
+
+func _open_file_mention_modal(strip_trailing_at: bool = false) -> void:
+	var body := _open_modal("Mention Project File (@file)")
+	_cached_project_files.clear()
+	_collect_project_files("res://", _cached_project_files, 300)
+	_cached_project_files.sort()
+
+	_file_search_edit = LineEdit.new()
+	_file_search_edit.placeholder_text = "Filter files (e.g. player, hud, main.tscn)..."
+	body.add_child(_file_search_edit)
+
+	_file_list_vbox = VBoxContainer.new()
+	_file_list_vbox.add_theme_constant_override("separation", 4)
+	body.add_child(_file_list_vbox)
+
+	_file_search_edit.text_changed.connect(func(q: String) -> void:
+		_populate_file_mention_list(q, strip_trailing_at)
+	)
+	_populate_file_mention_list("", strip_trailing_at)
+
+
+func _populate_file_mention_list(query: String, strip_trailing_at: bool) -> void:
+	if _file_list_vbox == null or not is_instance_valid(_file_list_vbox):
+		return
+	for ch in _file_list_vbox.get_children():
+		ch.queue_free()
+	var q := query.strip_edges().to_lower()
+	var shown := 0
+	for p in _cached_project_files:
+		if not q.is_empty() and not p.to_lower().contains(q):
+			continue
+		var btn := Button.new()
+		btn.text = p
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 36)
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_color_override("font_color", COL_TEXT)
+		btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 6, 10, 6, 1))
+		var file_path := p
+		btn.pressed.connect(func() -> void:
+			_insert_file_mention(file_path, strip_trailing_at)
+			_close_modal()
+		)
+		_file_list_vbox.add_child(btn)
+		shown += 1
+		if shown >= 60:
+			break
+	if shown == 0:
+		var empty := Label.new()
+		empty.text = "No matching project files found."
+		empty.add_theme_color_override("font_color", COL_MUTED)
+		_file_list_vbox.add_child(empty)
+
+
+func _insert_file_mention(path: String, strip_trailing_at: bool) -> void:
+	if _input_edit == null:
+		return
+	var token := "@%s " % path
+	var cur := _input_edit.text
+	if strip_trailing_at and cur.ends_with("@"):
+		_input_edit.text = cur.left(cur.length() - 1) + token
+	elif cur.is_empty() or cur.ends_with(" ") or cur.ends_with("\n"):
+		_input_edit.text = cur + token
+	else:
+		_input_edit.text = cur + " " + token
+	_last_input_text_len = _input_edit.text.length()
+	_input_edit.grab_focus()
+
+
+# --- Error Quick-Fix Chip ---
+
+func _on_fix_error_chip_pressed() -> void:
+	if _running_loop:
+		_set_status("Wait for the current turn to finish first.", COL_WARN)
+		return
+	if _dispatcher == null:
+		_set_status("Tool dispatcher unavailable.", COL_ERR)
+		return
+
+	_set_status("Scanning project & logs for errors...", COL_ACCENT)
+	var findings: Array[String] = []
+
+	var vp: Dictionary = _dispatcher.call_tool_direct("validate_project", {})
+	if bool(vp.get("ok", false)):
+		var errs_v: Variant = vp.get("errors", vp.get("issues", []))
+		if typeof(errs_v) == TYPE_ARRAY and not (errs_v as Array).is_empty():
+			findings.append("validate_project errors:\n" + JSON.stringify(errs_v).left(2000))
+	elif vp.has("error"):
+		findings.append("validate_project reported: " + str(vp.get("error", "")))
+
+	var ed_log: Dictionary = _dispatcher.call_tool_direct("get_editor_log", {"level": "errors_and_warnings", "max_lines": 40})
+	if bool(ed_log.get("ok", false)):
+		var ed_lines_v: Variant = ed_log.get("lines", [])
+		if typeof(ed_lines_v) == TYPE_ARRAY and not (ed_lines_v as Array).is_empty():
+			var ed_joined := "\n".join(PackedStringArray(ed_lines_v))
+			findings.append("get_editor_log (errors & warnings):\n" + ed_joined.left(2200))
+
+	var go: Dictionary = _dispatcher.call_tool_direct("get_game_output", {"level": "errors_and_warnings", "max_lines": 40})
+	if bool(go.get("ok", false)):
+		var go_lines_v: Variant = go.get("lines", [])
+		if typeof(go_lines_v) == TYPE_ARRAY and not (go_lines_v as Array).is_empty():
+			var go_joined := "\n".join(PackedStringArray(go_lines_v))
+			findings.append("get_game_output (errors & warnings):\n" + go_joined.left(2000))
+		else:
+			var go_entries_v: Variant = go.get("entries", [])
+			if typeof(go_entries_v) == TYPE_ARRAY and not (go_entries_v as Array).is_empty():
+				findings.append("get_game_output:\n" + JSON.stringify(go_entries_v).left(2000))
+
+	if _ei != null:
+		var se := _ei.get_script_editor()
+		if se != null:
+			var cur_script := se.get_current_script()
+			if cur_script != null and not cur_script.resource_path.is_empty():
+				var vs: Dictionary = _dispatcher.call_tool_direct("validate_gdscript", {"script_path": cur_script.resource_path})
+				if vs.has("valid") and not bool(vs.get("valid", true)):
+					findings.append("Active script %s validation:\n%s" % [cur_script.resource_path, JSON.stringify(vs).left(1200)])
+
+	if findings.is_empty():
+		_set_status("No errors detected right now!", COL_OK)
+		_append_notice_card("Error scan finished: no parse or project errors detected.", COL_OK)
+		return
+
+	_input_edit.text = "Please inspect and fix these Godot errors:\n\n" + "\n\n".join(findings)
+	_last_input_text_len = _input_edit.text.length()
+	_on_send_pressed()
+
+
+# --- One-Tap File Undo ---
+
+func _undo_target_path_for_tool(tool_name: String, args: Dictionary) -> String:
+	if not (tool_name in ["write_file", "edit_file", "write_script", "patch_script", "save_scene", "create_scene"]):
+		return ""
+	for k in ["script_path", "path", "scene_path"]:
+		var v := str(args.get(k, "")).strip_edges()
+		if not v.is_empty():
+			return v
+	if tool_name == "save_scene" and _ei != null:
+		var root := _ei.get_edited_scene_root()
+		if root != null and not root.scene_file_path.is_empty():
+			return root.scene_file_path
+	return ""
+
+
+func _capture_undo_snapshot(tool_name: String, args: Dictionary) -> Dictionary:
+	var target := _undo_target_path_for_tool(tool_name, args)
+	if target.is_empty():
+		return {}
+	var existed := FileAccess.file_exists(target)
+	var content := PackedByteArray()
+	if existed:
+		content = FileAccess.get_file_as_bytes(target)
+	return {
+		"tool": tool_name,
+		"path": target,
+		"existed": existed,
+		"bytes": content,
+	}
+
+
+func _commit_undo_snapshot(snap: Dictionary) -> int:
+	var uid := _undo_next_id
+	_undo_next_id += 1
+	snap["id"] = uid
+	_undo_stack.append(snap)
+	while _undo_stack.size() > MAX_UNDO_SNAPSHOTS:
+		_undo_stack.pop_front()
+	_refresh_undo_button()
+	return uid
+
+
+func _has_undo_id(uid: int) -> bool:
+	for s in _undo_stack:
+		if int(s.get("id", 0)) == uid:
+			return true
+	return false
+
+
+func _refresh_undo_button() -> void:
+	if _undo_header_btn == null or not is_instance_valid(_undo_header_btn):
+		return
+	_undo_header_btn.visible = not _undo_stack.is_empty()
+	_undo_header_btn.text = "Undo (%d)" % _undo_stack.size()
+
+
+func _undo_latest_snapshot() -> void:
+	if _undo_stack.is_empty():
+		return
+	var snap: Dictionary = _undo_stack[_undo_stack.size() - 1]
+	_apply_undo_by_id(int(snap.get("id", 0)))
+
+
+func _apply_undo_by_id(uid: int) -> bool:
+	var found_idx := -1
+	for i in range(_undo_stack.size()):
+		if int(_undo_stack[i].get("id", 0)) == uid:
+			found_idx = i
+			break
+	if found_idx == -1:
+		return false
+	var snap: Dictionary = _undo_stack[found_idx]
+	var target := str(snap.get("path", ""))
+	var existed := bool(snap.get("existed", false))
+	var ok := false
+	if existed:
+		var f := FileAccess.open(target, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(snap["bytes"] as PackedByteArray)
+			f.close()
+			ok = true
+	else:
+		if FileAccess.file_exists(target):
+			ok = DirAccess.remove_absolute(ProjectSettings.globalize_path(target)) == OK
+		else:
+			ok = true
+
+	if not ok:
+		_set_status("Undo failed for %s" % target, COL_ERR)
+		return false
+
+	_undo_stack.remove_at(found_idx)
+	_refresh_undo_button()
+	if _ei != null:
+		var se := _ei.get_script_editor()
+		if se != null and se.has_method("reload_open_files"):
+			se.call("reload_open_files")
+		var rfs := _ei.get_resource_filesystem()
+		if rfs != null:
+			rfs.scan()
+	var msg := "Undid %s on %s." % [str(snap.get("tool", "edit")), target]
+	_append_notice_card(msg, COL_WARN)
+	_set_status(msg, COL_OK)
+	return true
 
 
 # --- Style Helpers ---

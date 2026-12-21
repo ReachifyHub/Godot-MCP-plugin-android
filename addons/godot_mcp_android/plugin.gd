@@ -4,12 +4,14 @@ extends EditorPlugin
 const MCPHttpServer := preload("scripts/server/mcp_http_server.gd")
 const MCPWebSocketServer := preload("scripts/server/mcp_websocket_server.gd")
 const MCPAndroidDebuggerRef := preload("scripts/runtime/mcp_android_debugger.gd")
+const MCPLiveLoggerRef := preload("scripts/runtime/mcp_live_logger.gd")
 const MCPDispatcherRef := preload("scripts/protocol/mcp_dispatcher.gd")
 const MCPAIChatPanelRef := preload("scripts/ai/mcp_ai_chat_panel.gd")
 
 var _http_server: MCPHttpServer
 var _websocket_server: MCPWebSocketServer
 var _debugger: MCPAndroidDebuggerRef
+var _live_logger: MCPLiveLoggerRef
 var _dispatcher: MCPDispatcherRef
 var _ai_chat_panel: MCPAIChatPanelRef
 var _started := false
@@ -19,6 +21,10 @@ var _last_ws_error := ""
 
 
 func _enter_tree() -> void:
+	_live_logger = MCPLiveLoggerRef.new()
+	OS.add_logger(_live_logger)
+	MCPLiveLoggerRef.mark_active(true)
+
 	_debugger = MCPAndroidDebuggerRef.new()
 	add_debugger_plugin(_debugger)
 
@@ -157,6 +163,11 @@ func _exit_tree() -> void:
 		remove_debugger_plugin(_debugger)
 		_debugger.dispose()
 		_debugger = null
+
+	if _live_logger != null:
+		OS.remove_logger(_live_logger)
+		_live_logger = null
+	MCPLiveLoggerRef.mark_active(false)
 
 
 func _process(_delta: float) -> void:

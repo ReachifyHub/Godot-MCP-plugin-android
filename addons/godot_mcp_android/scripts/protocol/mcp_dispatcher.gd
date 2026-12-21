@@ -43,7 +43,7 @@ func handle(request: Dictionary) -> Dictionary:
 				"protocolVersion": "2024-11-05",
 				"serverInfo": {
 					"name": "godot-mcp-android",
-					"version": "0.5.5",
+					"version": "0.5.8",
 				},
 				"capabilities": {
 					"tools": {},

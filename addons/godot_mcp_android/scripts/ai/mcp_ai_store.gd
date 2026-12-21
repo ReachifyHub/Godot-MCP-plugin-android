@@ -92,6 +92,9 @@ static func default_settings() -> Dictionary:
 		"saved_extra_tools": [],
 		"smart_token_saver": true,
 		"keep_recent_tool_results": 4,
+		"auto_compact": true,
+		"auto_compact_tokens": 14000,
+		"image_max_dim": 1280,
 		"enabled_skills": ["godot_48_gdscript", "android_scene_safety", "concise_builder"],
 		"active_chat_id": "",
 		"saved_models": [],
@@ -224,12 +227,15 @@ static func new_chat_id() -> String:
 
 static func save_chat(chat_id: String, title: String, display_entries: Array, api_messages: Array) -> Error:
 	ensure_dirs()
+	# Strip in-memory image bytes/textures before writing JSON so ZERO images are cached on disk.
+	var clean_display := _strip_images_for_disk(display_entries)
+	var clean_api := _strip_images_for_disk(api_messages)
 	var payload := {
 		"id": chat_id,
 		"title": title,
 		"updated_at": int(Time.get_unix_time_from_system()),
-		"display_entries": display_entries,
-		"api_messages": api_messages,
+		"display_entries": clean_display,
+		"api_messages": clean_api,
 	}
 	var path := CHATS_DIR.path_join("%s.json" % chat_id)
 	var f := FileAccess.open(path, FileAccess.WRITE)
@@ -238,6 +244,40 @@ static func save_chat(chat_id: String, title: String, display_entries: Array, ap
 	f.store_string(JSON.stringify(payload))
 	f.close()
 	return OK
+
+
+static func _strip_images_for_disk(items: Array) -> Array:
+	var out: Array = []
+	for item_v in items:
+		if typeof(item_v) != TYPE_DICTIONARY:
+			out.append(item_v)
+			continue
+		var d: Dictionary = item_v
+		if not d.has("attachments"):
+			out.append(d)
+			continue
+		var copy: Dictionary = {}
+		for k in d.keys():
+			if str(k) == "attachments":
+				var clean_atts: Array = []
+				var raw_atts: Variant = d.get("attachments", [])
+				if typeof(raw_atts) == TYPE_ARRAY:
+					for att_v in (raw_atts as Array):
+						if typeof(att_v) == TYPE_DICTIONARY:
+							var ad: Dictionary = att_v
+							clean_atts.append({
+								"name": str(ad.get("name", "image")),
+								"width": int(ad.get("width", 0)),
+								"height": int(ad.get("height", 0)),
+								"mime": str(ad.get("mime", "image/jpeg")),
+								"bytes": int(ad.get("bytes", 0)),
+								"cached": false,
+							})
+				copy["attachments"] = clean_atts
+			else:
+				copy[k] = d[k]
+		out.append(copy)
+	return out
 
 
 static func load_chat(chat_id: String) -> Dictionary:
@@ -292,3 +332,103 @@ static func delete_chat(chat_id: String) -> bool:
 	if FileAccess.file_exists(path):
 		return DirAccess.remove_absolute(path) == OK
 	return false
+
+
+static func encode_image_from_path(src_path: String, max_dim: int = 1280) -> Dictionary:
+	var clean_path := src_path.strip_edges()
+	if clean_path.is_empty():
+		return {"ok": false, "error": "Empty image path."}
+	var img := _load_image_robust(clean_path)
+	if img == null or img.is_empty():
+		return {"ok": false, "error": "Could not load image: %s" % clean_path.get_file()}
+	return encode_image_memory(img, clean_path.get_file(), max_dim)
+
+
+static func _load_image_robust(src_path: String) -> Image:
+	var img := Image.new()
+	var ext := src_path.get_extension().to_lower()
+	# Read via FileAccess first so res://, user://, and Android content:// URIs work when accessible.
+	if FileAccess.file_exists(src_path):
+		var bytes := FileAccess.get_file_as_bytes(src_path)
+		if not bytes.is_empty():
+			var err := ERR_FILE_UNRECOGNIZED
+			match ext:
+				"png":
+					err = img.load_png_from_buffer(bytes)
+				"jpg", "jpeg":
+					err = img.load_jpg_from_buffer(bytes)
+				"webp":
+					err = img.load_webp_from_buffer(bytes)
+				"bmp":
+					err = img.load_bmp_from_buffer(bytes)
+				"tga":
+					err = img.load_tga_from_buffer(bytes)
+			if err == OK and not img.is_empty():
+				return img
+			if img.load_png_from_buffer(bytes) == OK and not img.is_empty():
+				return img
+			if img.load_jpg_from_buffer(bytes) == OK and not img.is_empty():
+				return img
+			if img.load_webp_from_buffer(bytes) == OK and not img.is_empty():
+				return img
+			if img.load_bmp_from_buffer(bytes) == OK and not img.is_empty():
+				return img
+	var real_path := ProjectSettings.globalize_path(src_path)
+	var loaded := Image.load_from_file(real_path)
+	if loaded != null and not loaded.is_empty():
+		return loaded
+	return null
+
+
+static func encode_image_memory(src_img: Image, label: String = "image", max_dim: int = 1280) -> Dictionary:
+	# Pure in-memory resize + encode — NEVER writes any image file to disk.
+	if src_img == null or src_img.is_empty():
+		return {"ok": false, "error": "Image is empty."}
+
+	var img: Image = src_img.duplicate()
+	var safe_max := clampi(max_dim, 512, 2048)
+	var w := img.get_width()
+	var h := img.get_height()
+	if w > safe_max or h > safe_max:
+		var scale := float(safe_max) / float(maxi(w, h))
+		var new_w := maxi(1, int(round(float(w) * scale)))
+		var new_h := maxi(1, int(round(float(h) * scale)))
+		img.resize(new_w, new_h, Image.INTERPOLATE_BILINEAR)
+		w = new_w
+		h = new_h
+
+	var has_alpha := img.detect_alpha() != Image.ALPHA_NONE
+	var buf := PackedByteArray()
+	var mime := "image/jpeg"
+	if has_alpha:
+		buf = img.save_png_to_buffer()
+		mime = "image/png"
+		if buf.size() > 1572864:
+			img.convert(Image.FORMAT_RGB8)
+			buf = img.save_jpg_to_buffer(0.82)
+			mime = "image/jpeg"
+	else:
+		if img.get_format() != Image.FORMAT_RGB8:
+			img.convert(Image.FORMAT_RGB8)
+		buf = img.save_jpg_to_buffer(0.82)
+
+	if buf.is_empty():
+		return {"ok": false, "error": "Failed to encode image."}
+
+	var data_url := "data:%s;base64,%s" % [mime, Marshalls.raw_to_base64(buf)]
+	var tex := ImageTexture.create_from_image(img)
+	return {
+		"ok": true,
+		"mime": mime,
+		"width": w,
+		"height": h,
+		"bytes": buf.size(),
+		"name": label.strip_edges() if not label.strip_edges().is_empty() else "image",
+		"data_url": data_url,
+		"texture": tex,
+	}
+
+
+static func get_image_data_url(att: Dictionary) -> String:
+	return str(att.get("data_url", ""))
+

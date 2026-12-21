@@ -91,8 +91,14 @@ static func create_tools(
 		"type": "object", "properties": {"request_id": {"type": "string"}}, "additionalProperties": false,
 	}, p._capture_game_screenshot, "runtime"))
 
-	t.append(GenericTool.new(ei, "get_game_output", "Read buffered output entries from the running game probe.", {
-		"type": "object", "properties": {"since_seq": {"type": "number"}}, "additionalProperties": false,
+	t.append(GenericTool.new(ei, "get_game_output", "Read live prints, stderr, warnings, script errors, and shader errors captured from the running game probe (and preserves the last run's cached logs after a stop/crash).", {
+		"type": "object",
+		"properties": {
+			"since_seq": {"type": "number", "description": "Return only entries with seq greater than this value."},
+			"level": {"type": "string", "enum": ["all", "errors", "warnings", "errors_and_warnings", "info"], "description": "Filter output entries by severity level."},
+			"max_lines": {"type": "number", "description": "Maximum number of recent entries to return (default 120)."},
+		},
+		"additionalProperties": false,
 	}, p._get_game_output, "runtime"))
 
 	t.append(GenericTool.new(ei, "get_performance_monitors", "Read live performance monitors from the running game probe.", {
@@ -433,19 +439,71 @@ func _capture_game_screenshot(args: Dictionary) -> Dictionary:
 
 
 func _get_game_output(args: Dictionary) -> Dictionary:
-	var g := _require_probe()
-	if not bool(g.get("ok", false)):
-		return g
-	var since_seq := int(args.get("since_seq", 0))
-	_dbg.send_to_probe("godot_mcp:get_output", [])
-	var cached: Variant = _dbg.get_game_output()
+	var live_probe := _dbg != null and _dbg.is_connected_to_probe()
+	if live_probe:
+		_dbg.send_to_probe("godot_mcp:get_output", [])
+	var cached: Variant = _dbg.get_game_output() if _dbg != null else null
 	if not (cached is Dictionary):
-		return {"ok": true, "ready": false, "entries": []}
+		if not live_probe:
+			return _require_probe()
+		return {"ok": true, "ready": false, "entries": [], "lines": [], "errors": 0, "warnings": 0}
+	var since_seq := int(args.get("since_seq", 0))
+	var level_filter := str(args.get("level", "all")).strip_edges().to_lower()
+	if level_filter.is_empty():
+		level_filter = "all"
+	var max_lines := int(args.get("max_lines", 120))
+	if max_lines <= 0:
+		max_lines = 120
 	var fresh: Array = []
-	for entry in (cached as Dictionary).get("entries", []):
-		if int((entry as Dictionary).get("seq", 0)) > since_seq:
-			fresh.append(entry)
-	return {"ok": true, "ready": true, "entries": fresh, "next_seq": (cached as Dictionary).get("next_seq", 0)}
+	var lines: Array[String] = []
+	var err_count := 0
+	var warn_count := 0
+	for raw in (cached as Dictionary).get("entries", []):
+		if not (raw is Dictionary):
+			continue
+		var entry := raw as Dictionary
+		if int(entry.get("seq", 0)) <= since_seq:
+			continue
+		var lvl := str(entry.get("level", "info")).to_lower()
+		var is_err := (lvl == "error" or lvl == "script_error" or lvl == "shader_error" or lvl == "stderr")
+		var match_ok := true
+		match level_filter:
+			"errors", "error":
+				match_ok = is_err
+			"warnings", "warning":
+				match_ok = (lvl == "warning")
+			"errors_and_warnings", "problems", "issues":
+				match_ok = (is_err or lvl == "warning")
+			"info", "print", "stdout":
+				match_ok = (lvl == "info")
+		if not match_ok:
+			continue
+		if is_err:
+			err_count += 1
+		elif lvl == "warning":
+			warn_count += 1
+		fresh.append(entry)
+		var t_str := str(entry.get("time", ""))
+		var prefix := ("[%s] [%s] " % [t_str, lvl.to_upper()]) if not t_str.is_empty() else ("[%s] " % lvl.to_upper())
+		var line := prefix + str(entry.get("text", ""))
+		var bt := str(entry.get("backtrace", "")).strip_edges()
+		if not bt.is_empty():
+			line += "\n  " + bt.replace("\n", "\n  ")
+		lines.append(line)
+	if fresh.size() > max_lines:
+		fresh = fresh.slice(fresh.size() - max_lines)
+		lines = lines.slice(lines.size() - max_lines)
+	return {
+		"ok": true,
+		"ready": true,
+		"from_last_run": not live_probe,
+		"count": fresh.size(),
+		"errors": err_count,
+		"warnings": warn_count,
+		"lines": lines,
+		"entries": fresh,
+		"next_seq": (cached as Dictionary).get("next_seq", 0),
+	}
 
 
 func _get_performance_monitors(args: Dictionary) -> Dictionary:

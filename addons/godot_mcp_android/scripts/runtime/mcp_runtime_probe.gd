@@ -8,6 +8,97 @@ extends Node
 const Coerce := preload("../protocol/mcp_type_coerce.gd")
 const MAX_DEPTH := 24
 const OUTPUT_RING_MAX := 500
+const OUTPUT_FLUSH_INTERVAL := 0.25
+
+
+class ProbeLogger extends Logger:
+	var _mutex := Mutex.new()
+	var _ring: Array[Dictionary] = []
+	var _seq: int = 0
+
+	func _log_message(message: String, error: bool) -> void:
+		var cleaned := message.strip_edges(false, true)
+		if cleaned.is_empty():
+			return
+		add_entry("stderr" if error else "info", cleaned.left(1200))
+
+	func _log_error(
+		function: String,
+		file: String,
+		line: int,
+		code: String,
+		rationale: String,
+		_editor_notify: bool,
+		error_type: int,
+		script_backtraces: Array[ScriptBacktrace]
+	) -> void:
+		var level := "error"
+		match error_type:
+			Logger.ERROR_TYPE_WARNING:
+				level = "warning"
+			Logger.ERROR_TYPE_SCRIPT:
+				level = "script_error"
+			Logger.ERROR_TYPE_SHADER:
+				level = "shader_error"
+		var detail := rationale.strip_edges()
+		if detail.is_empty():
+			detail = code.strip_edges()
+		elif not code.strip_edges().is_empty() and code.strip_edges() != detail:
+			detail = detail + " (" + code.strip_edges() + ")"
+		var loc := ""
+		if not file.is_empty():
+			loc = file if line <= 0 else ("%s:%d" % [file, line])
+		if not function.is_empty():
+			loc = function if loc.is_empty() else ("%s in %s" % [loc, function])
+		var text := detail if loc.is_empty() else ("%s — %s" % [loc, detail])
+		var bt_text := ""
+		for bt in script_backtraces:
+			if bt != null and not bt.is_empty():
+				bt_text = bt.format(0, 2).strip_edges().left(400)
+				if not bt_text.is_empty():
+					break
+		var extra: Dictionary = {"file": file, "line": line, "function": function}
+		if not bt_text.is_empty():
+			extra["backtrace"] = bt_text
+		add_entry(level, text.left(1200), extra)
+
+	func add_entry(level: String, text: String, extra: Dictionary = {}) -> void:
+		var t: Dictionary = Time.get_time_dict_from_system()
+		var hms := "%02d:%02d:%02d" % [int(t.get("hour", 0)), int(t.get("minute", 0)), int(t.get("second", 0))]
+		_mutex.lock()
+		_seq += 1
+		var entry: Dictionary = {
+			"seq": _seq,
+			"time": hms,
+			"level": level,
+			"text": text,
+		}
+		for k in extra.keys():
+			entry[k] = extra[k]
+		_ring.append(entry)
+		while _ring.size() > OUTPUT_RING_MAX:
+			_ring.pop_front()
+		_mutex.unlock()
+
+	func get_seq() -> int:
+		_mutex.lock()
+		var s := _seq
+		_mutex.unlock()
+		return s
+
+	func snapshot() -> Dictionary:
+		_mutex.lock()
+		var copy: Array[Dictionary] = []
+		for item in _ring:
+			copy.append(item.duplicate())
+		var next_seq := _seq
+		_mutex.unlock()
+		return {
+			"entries": copy,
+			"next_seq": next_seq,
+			"total": copy.size(),
+		}
+
 
 var _monitor_node_path := ""
 var _monitor_property := ""
@@ -16,8 +107,9 @@ var _monitor_active := false
 var _monitor_max_samples := 120
 var _recording := false
 var _recorded_events: Array[Dictionary] = []
-var _output_ring: Array[Dictionary] = []
-var _output_seq := 0
+var _probe_logger: ProbeLogger = null
+var _last_pushed_output_seq := 0
+var _output_flush_timer := 0.0
 var _frame_request_id := ""
 var _frame_capture_busy := false
 var _force_break_pending := false
@@ -25,15 +117,31 @@ var _force_break_pending := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_probe_logger = ProbeLogger.new()
+	OS.add_logger(_probe_logger)
 	if EngineDebugger.is_active():
 		EngineDebugger.register_message_capture("godot_mcp", _capture)
 		EngineDebugger.send_message("godot_mcp:ready", [])
 
 
-func _process(_delta: float) -> void:
+func _exit_tree() -> void:
+	if _probe_logger != null:
+		OS.remove_logger(_probe_logger)
+		_probe_logger = null
+
+
+func _process(delta: float) -> void:
 	if _force_break_pending:
 		_force_break_pending = false
 		breakpoint
+	if EngineDebugger.is_active() and _probe_logger != null:
+		_output_flush_timer += delta
+		if _output_flush_timer >= OUTPUT_FLUSH_INTERVAL:
+			_output_flush_timer = 0.0
+			var cur_seq := _probe_logger.get_seq()
+			if cur_seq != _last_pushed_output_seq:
+				_last_pushed_output_seq = cur_seq
+				EngineDebugger.send_message("godot_mcp:game_output", [_probe_logger.snapshot()])
 	if _monitor_active and not _monitor_node_path.is_empty():
 		var target := _resolve_node(_monitor_node_path)
 		if target != null:
@@ -96,11 +204,12 @@ func _capture(message: String, data: Array) -> bool:
 			}])
 			return true
 		"get_output":
-			EngineDebugger.send_message("godot_mcp:game_output", [{
-				"entries": _output_ring,
-				"next_seq": _output_seq,
-				"total": _output_ring.size(),
-			}])
+			if _probe_logger != null:
+				var snap := _probe_logger.snapshot()
+				_last_pushed_output_seq = int(snap.get("next_seq", 0))
+				EngineDebugger.send_message("godot_mcp:game_output", [snap])
+			else:
+				EngineDebugger.send_message("godot_mcp:game_output", [{"entries": [], "next_seq": 0, "total": 0}])
 			return true
 		"read_property":
 			var target := _resolve_node(str(payload.get("node_path", "")))
@@ -163,10 +272,9 @@ func _capture(message: String, data: Array) -> bool:
 
 
 func record_log(text: String, level: String = "info") -> void:
-	_output_seq += 1
-	_output_ring.append({"seq": _output_seq, "level": level, "text": text})
-	if _output_ring.size() > OUTPUT_RING_MAX:
-		_output_ring.pop_front()
+	if _probe_logger == null:
+		_probe_logger = ProbeLogger.new()
+	_probe_logger.add_entry(level, text)
 
 
 func _resolve_node(path: String) -> Node:

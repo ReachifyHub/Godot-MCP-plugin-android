@@ -134,7 +134,7 @@ All tools are exposed over both transports:
 
 | Tool | Origin | Mode | Required Args | Safety | Description |
 |---|---|---|---|---|---|
-| `get_editor_log` | Original | Direct Android | — | — | Return recent lines from the Godot user log file when available. |
+| `get_editor_log` | Original | Direct Android | — | — | Return live Godot editor logs, prints, warnings, errors, script errors, and shader errors (with optional file log fallback). |
 | `get_resource_uid` | Original | Direct Android | `path` | — | Return the Godot ResourceUID for a project resource path. |
 | `scan_filesystem` | Original | Direct Android | — | — | Ask the Godot editor resource filesystem to rescan project files. |
 | `validate_resource` | Original | Direct Android | `path` | — | Validate that a project resource exists, loads, and has valid external resource references. |

@@ -54,14 +54,32 @@
     - Added **older tool-output pruning**: keeps the last 4 tool results 100% verbatim and compacts older bulky (>450 char) outputs into factual summaries while preserving `ok`, `error` messages, paths, counts, and match modes.
     - Reordered system prompt **static prefix first, dynamic scene state last** so provider prefix caching (OpenAI, DeepSeek, Gemini, OpenRouter) hits reliably.
     - Added a **Compact** header button (flattens history to plain text for strict APIs, saves a lossless technical handoff summary + last 4 messages), live estimated/actual token + savings readout, and **Smart Token Saver** toggle in Settings.
+23. **Multimodal Image Attachments (v0.5.6)**:
+    - Added `+ Img` composer button, removable thumbnail strip, tappable chat thumbnails, and full-size image preview modal in AI Chat.
+    - Supports picking up to 4 images per message from Device/Downloads, Project (`res://`), or Clipboard (`PNG`, `JPG`, `WEBP`, `BMP`).
+    - Auto-resizes (configurable `Max Image px`, default `1280px`) and compresses to `user://godot_mcp_ai/images/`, encoding OpenAI-compatible `image_url` data URLs only at send time while pruning older images (beyond the 2 most recent image turns) when Smart Token Saver is on.
+24. **No-Cache Images, `@file`, `Fix Err`, One-Tap `Undo`, Auto-Compact, Touch Scroll & Android Window Helper (v0.5.7)**:
+    - **Removed disk image caching**: images now stay strictly in memory (`encode_image_from_path` / `encode_image_memory`) and are stripped before saving chat JSONs so zero image files are written to phone storage.
+    - Added **`@ File` mentions** (button + typing `@` after whitespace) with searchable `res://` file picker.
+    - Added **`Fix Err` quick-fix chip**: runs `validate_project`, `get_game_output`, and `validate_gdscript` on the active script in-process and sends real errors straight to the AI (zero tokens spent if clean).
+    - Added **one-tap `Undo`**: snapshots previous file bytes before `write_file`, `edit_file`, `write_script`, `patch_script`, `save_scene`, and `create_scene` with inline card `Undo` buttons and a toolbar `Undo (N)` chip.
+    - Added **lossless always-on `auto_compact`** (`true` by default): safely compacts only older history before new user turns while keeping the last 8 messages verbatim (never mid-tool-loop, auto-fallback on error).
+    - Added **kinetic mobile touch scrolling** (`InputEventScreenTouch`/`InputEventScreenDrag` + momentum + `MOUSE_FILTER_PASS` across feed cards) so swiping anywhere in the chat feed scrolls smoothly without touching the scrollbar.
+    - Added **Android Play Window / Embed Mode** inspector & one-tap apply button in **Server & Updates** (`run/window_placement/android_window` & `run/window_placement/game_embed_mode`).
+25. **Live Godot 4.5+ `Logger` Capture for Editor & Game Logs (v0.5.8)**:
+    - Added thread-safe **`MCPLiveLogger`** (`scripts/runtime/mcp_live_logger.gd`, registered in `plugin.gd` via `OS.add_logger()` / `OS.remove_logger()`) capturing live prints, stderr, warnings, engine errors, script errors, and shader errors (with compact script backtraces) in a `Mutex`-protected 400-entry ring buffer — zero recursion (`print`/`push_error`/`push_warning` never called inside callbacks).
+    - Upgraded **`get_editor_log`**: reads `MCPLiveLogger` first so it always works on Android even when File Logging is disabled; adds `level` (`all`/`errors`/`warnings`/`errors_and_warnings`/`info`), `since_seq`, and `clear` parameters; supplements/falls back to `user://logs/*.log` when present.
+    - Added standalone **`ProbeLogger`** inside `mcp_runtime_probe.gd` (`OS.add_logger()` / `OS.remove_logger()`) that automatically captures all running-game logs/errors/warnings into a `Mutex`-protected ring buffer and pushes updates throttled every `0.25s`. Preserves the last run's cached logs on stop/crash (clears only when a new run starts).
+    - Upgraded **`get_game_output`** (`runtime_tools.gd`) with `level` filter, `max_lines`, formatted `lines`, error/warning counts, and post-crash fallback to cached last-run logs.
+    - Upgraded **`Fix Err`** chip (`mcp_ai_chat_panel.gd`) to query `get_editor_log` (`errors_and_warnings`) and fixed `get_game_output` parsing (previously checked nonexistent `output` key instead of `lines`/`entries`).
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.5)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.8)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.5"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.8"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
