@@ -199,6 +199,8 @@ func _close_scene(_args: Dictionary) -> Dictionary:
 
 
 func _reload_scene(args: Dictionary) -> Dictionary:
+	if _ei.is_playing_scene():
+		return _err("Refused to reload scene while game is playing on Android. Call stop_scene first.")
 	var scene_path := str(args.get("scene_path", ""))
 	if scene_path.is_empty():
 		var root := _ei.get_edited_scene_root()
@@ -215,6 +217,8 @@ func _reload_scene(args: Dictionary) -> Dictionary:
 
 
 func _save_all_scenes(_args: Dictionary) -> Dictionary:
+	if _ei.is_playing_scene():
+		return _err("Refused to save all scenes while game is playing on Android. Call stop_scene first.")
 	_ei.save_all_scenes()
 	return {"ok": true, "saved": true}
 

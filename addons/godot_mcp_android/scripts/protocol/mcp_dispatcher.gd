@@ -18,6 +18,20 @@ func _init(
 	_registry = MCPToolRegistry.new(editor_interface, debugger, plugin)
 
 
+func get_registry() -> MCPToolRegistry:
+	return _registry
+
+
+func call_tool_direct(tool_name: String, arguments: Dictionary) -> Dictionary:
+	if not _registry.has_tool(tool_name):
+		return {"ok": false, "error": "unknown tool: %s" % tool_name}
+	var tool := _registry.get_tool(tool_name)
+	var res: Variant = tool.execute(arguments)
+	if typeof(res) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "tool returned non-object response: %s" % tool_name}
+	return res
+
+
 func handle(request: Dictionary) -> Dictionary:
 	var id = request.get("id", null)
 	var method := String(request.get("method", ""))
@@ -29,7 +43,7 @@ func handle(request: Dictionary) -> Dictionary:
 				"protocolVersion": "2024-11-05",
 				"serverInfo": {
 					"name": "godot-mcp-android",
-					"version": "0.4.0",
+					"version": "0.5.0",
 				},
 				"capabilities": {
 					"tools": {},

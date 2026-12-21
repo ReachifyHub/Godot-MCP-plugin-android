@@ -22,9 +22,10 @@ func _init(
 	editor_interface: EditorInterface,
 	debugger: MCPAndroidDebuggerRef = null,
 	plugin: EditorPlugin = null,
+	shared_dispatcher: MCPDispatcher = null,
 ) -> void:
 	_editor_interface = editor_interface
-	_dispatcher = MCPDispatcher.new(_editor_interface, debugger, plugin)
+	_dispatcher = shared_dispatcher if shared_dispatcher != null else MCPDispatcher.new(_editor_interface, debugger, plugin)
 
 
 func start() -> Error:
