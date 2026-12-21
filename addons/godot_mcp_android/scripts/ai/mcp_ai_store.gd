@@ -94,6 +94,8 @@ static func default_settings() -> Dictionary:
 		"keep_recent_tool_results": 4,
 		"auto_compact": true,
 		"auto_compact_tokens": 14000,
+		"thinking_level": "default",
+		"reasoning_param_mode": "auto",
 		"image_max_dim": 1280,
 		"enabled_skills": ["godot_48_gdscript", "android_scene_safety", "concise_builder"],
 		"active_chat_id": "",

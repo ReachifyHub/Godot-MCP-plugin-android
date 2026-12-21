@@ -407,18 +407,24 @@ func _build_tree(path: String, depth: int, max_depth: int) -> Dictionary:
 	var children: Array = []
 	if depth < max_depth:
 		var dir := DirAccess.open(path)
+		if dir == null:
+			var abs_path := ProjectSettings.globalize_path(path)
+			if not abs_path.is_empty():
+				dir = DirAccess.open(abs_path)
 		if dir != null:
-			dir.list_dir_begin()
-			var entry := dir.get_next()
-			while entry != "":
-				if entry != "." and entry != ".." and entry != ".godot":
-					var child_path := path.path_join(entry)
-					if dir.current_is_dir():
-						children.append(_build_tree(child_path, depth + 1, max_depth))
-					else:
-						children.append({"name": entry, "path": child_path, "type": "file"})
-				entry = dir.get_next()
-			dir.list_dir_end()
+			dir.include_navigational = false
+			dir.include_hidden = false
+			if dir.list_dir_begin() == OK:
+				var entry := dir.get_next()
+				while entry != "":
+					if entry != "." and entry != ".." and entry != ".godot" and entry != ".git" and entry != "__pycache__" and not entry.begins_with("."):
+						var child_path := ("res://" + entry) if path == "res://" else (path.rstrip("/") + "/" + entry)
+						if dir.current_is_dir():
+							children.append(_build_tree(child_path, depth + 1, max_depth))
+						else:
+							children.append({"name": entry, "path": child_path, "type": "file"})
+					entry = dir.get_next()
+				dir.list_dir_end()
 	return {"name": path.get_file() if path != "res://" else "res://", "path": path, "type": "directory", "children": children}
 
 

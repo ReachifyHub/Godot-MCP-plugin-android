@@ -27,6 +27,27 @@ const AUTO_COMPACT_KEEP_TAIL := 8
 const AUTO_COMPACT_MAX_TRANSCRIPT_CHARS := 48000
 const MAX_UNDO_SNAPSHOTS := 20
 const TOUCH_DRAG_THRESHOLD_PX := 12.0
+const WRAP_DISABLE_CHAR_LIMIT := 4000
+const WRAP_DISABLE_LINE_LIMIT := 600
+const PASTE_CHIP_AUTO_FOLD_CHARS := 2500
+const INPUT_AUTO_FOLD_CHARS := 6000
+const INPUT_LARGE_INSERT_DELTA := 1500
+const USER_CARD_COLLAPSE_CHARS := 1800
+const USER_CARD_PREVIEW_CHARS := 900
+const THINKING_LEVELS := [
+	{"id": "default", "label": "Default (Model)", "chip": "Think: Auto", "desc": "Let the model decide natively (omits parameter — safe for all models)."},
+	{"id": "off", "label": "Off (None)", "chip": "Think: Off", "desc": "Disable reasoning tokens where supported for fastest, cheapest replies."},
+	{"id": "low", "label": "Low", "chip": "Think: Low", "desc": "Light, fast reasoning for straightforward edits."},
+	{"id": "medium", "label": "Medium", "chip": "Think: Med", "desc": "Balanced reasoning depth for typical Godot debugging."},
+	{"id": "high", "label": "High", "chip": "Think: High", "desc": "Deep reasoning for tough bugs, physics, or architecture."},
+	{"id": "max", "label": "Max", "chip": "Think: Max", "desc": "Maximum reasoning budget (slowest, highest token use)."},
+]
+const REASONING_MODES := [
+	{"id": "auto", "label": "Auto (OpenRouter vs OpenAI)"},
+	{"id": "openai", "label": "reasoning_effort (OpenAI / NanoGPT / Gemini)"},
+	{"id": "openrouter", "label": "reasoning.effort (OpenRouter)"},
+	{"id": "none", "label": "Never send parameter"},
+]
 
 signal _tool_approval_decided(decision: String)
 
@@ -73,10 +94,12 @@ var _last_saved_tokens: int = 0
 var _last_prompt_tokens: int = 0
 var _total_session_tokens: int = 0
 var _pending_attachments: Array = []
+var _pending_pasted_blocks: Array[Dictionary] = []
 var _pending_send_after_compact: bool = false
 var _undo_stack: Array[Dictionary] = []
 var _undo_next_id: int = 1
 var _last_input_text_len: int = 0
+var _updating_input_programmatically: bool = false
 var _touch_active: bool = false
 var _touch_finger_id: int = -1
 var _touch_dragging: bool = false
@@ -100,6 +123,7 @@ var _messages_vbox: VBoxContainer
 var _empty_state: VBoxContainer
 var _attachments_strip: HFlowContainer
 var _attach_btn: Button
+var _think_btn: Button
 var _undo_header_btn: Button
 var _input_edit: TextEdit
 var _send_btn: Button
@@ -123,6 +147,8 @@ var _settings_stream_check: CheckButton = null
 var _settings_token_saver_check: CheckButton = null
 var _settings_auto_compact_check: CheckButton = null
 var _settings_img_dim_spin: SpinBox = null
+var _settings_think_opt: OptionButton = null
+var _settings_reason_mode_opt: OptionButton = null
 var _file_search_edit: LineEdit = null
 var _file_list_vbox: VBoxContainer = null
 var _cached_project_files: Array[String] = []
@@ -402,7 +428,7 @@ func _build_ui() -> void:
 		var chip := _make_chip_button(str(prompt_info["label"]), COL_SURFACE_ALT)
 		var ptext := str(prompt_info["text"])
 		chip.pressed.connect(func() -> void:
-			_input_edit.text = ptext
+			_set_input_text_safe(ptext)
 			_on_send_pressed()
 		)
 		starters.add_child(chip)
@@ -439,6 +465,18 @@ func _build_ui() -> void:
 	at_btn.pressed.connect(_open_file_mention_modal)
 	tool_bar.add_child(at_btn)
 
+	var paste_btn := _make_chip_button("Paste", COL_SURFACE_ALT)
+	paste_btn.custom_minimum_size = Vector2(60, 34)
+	paste_btn.tooltip_text = "Safely paste short or very long prompts from clipboard"
+	paste_btn.pressed.connect(_on_paste_prompt_pressed)
+	tool_bar.add_child(paste_btn)
+
+	_think_btn = _make_chip_button(_thinking_chip_label(), COL_SURFACE)
+	_think_btn.custom_minimum_size = Vector2(88, 34)
+	_think_btn.tooltip_text = "Pick thinking / reasoning level for thinking models"
+	_think_btn.pressed.connect(_open_thinking_modal)
+	tool_bar.add_child(_think_btn)
+
 	var fix_err_btn := _make_chip_button("Fix Err", Color(0.28, 0.14, 0.15))
 	fix_err_btn.custom_minimum_size = Vector2(68, 34)
 	fix_err_btn.tooltip_text = "Scan for Godot parse/runtime errors and ask AI to fix them"
@@ -458,11 +496,15 @@ func _build_ui() -> void:
 	comp_v.add_child(comp_h)
 
 	_input_edit = TextEdit.new()
-	_input_edit.placeholder_text = "Ask AI... (type @ to attach a file path)"
+	_input_edit.placeholder_text = "Ask AI... (type @ for files, or tap Paste for long prompts)"
 	_input_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input_edit.custom_minimum_size = Vector2(0, 56)
+	_input_edit.custom_minimum_size = Vector2(0, 64)
 	_input_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	_input_edit.scroll_fit_content_height = false
+	_input_edit.scroll_smooth = true
+	_input_edit.scroll_v_scroll_speed = 40.0
+	_input_edit.context_menu_enabled = true
+	_input_edit.middle_mouse_paste_enabled = true
 	_input_edit.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 8, 10, 8, 1))
 	_input_edit.add_theme_stylebox_override("focus", _style_box(COL_SURFACE, COL_ACCENT, 8, 10, 8, 1))
 	_input_edit.add_theme_color_override("font_color", COL_TEXT)
@@ -584,6 +626,7 @@ func _refresh_header_badges() -> void:
 
 	var enabled_skills: Array = _settings.get("enabled_skills", [])
 	_skills_btn.text = "Skills (%d)" % enabled_skills.size()
+	_refresh_think_badge()
 	_refresh_server_badge()
 
 
@@ -685,6 +728,7 @@ func _start_new_chat() -> void:
 	_last_prompt_tokens = 0
 	_total_session_tokens = 0
 	_pending_attachments.clear()
+	_pending_pasted_blocks.clear()
 	_refresh_attachments_strip()
 	_settings["active_chat_id"] = _chat_id
 	MCPAIStoreRef.save_settings(_settings)
@@ -705,7 +749,15 @@ func _persist_chat() -> void:
 func _on_send_pressed() -> void:
 	if _running_loop:
 		return
-	var text := _input_edit.text.strip_edges()
+	var typed := _sanitize_prompt_text(_input_edit.text).strip_edges()
+	var parts: Array[String] = []
+	for blk in _pending_pasted_blocks:
+		var bt := str(blk.get("text", "")).strip_edges()
+		if not bt.is_empty():
+			parts.append(bt)
+	if not typed.is_empty():
+		parts.append(typed)
+	var text := "\n\n".join(parts)
 	var atts: Array = _pending_attachments.duplicate(true)
 	if text.is_empty() and atts.is_empty():
 		return
@@ -720,9 +772,9 @@ func _on_send_pressed() -> void:
 		_open_settings_modal()
 		return
 
-	_input_edit.text = ""
-	_last_input_text_len = 0
+	_set_input_text_safe("")
 	_pending_attachments.clear()
+	_pending_pasted_blocks.clear()
 	_refresh_attachments_strip()
 
 	if _display_entries.is_empty():
@@ -795,7 +847,10 @@ func _dispatch_next_llm_turn() -> void:
 	var est_tok := _estimate_messages_tokens(req_messages)
 	var saved_hint := (", saved ~%d" % _last_saved_tokens) if _last_saved_tokens > 0 else ""
 	var step_label := ("Step %d" % _step_count) if max_steps <= 0 else ("Step %d/%d" % [_step_count, max_steps])
-	_set_status("%s — %s (%d tools, ~%d tok%s)..." % [step_label, model, tools.size(), est_tok, saved_hint], COL_ACCENT)
+	var think_lvl := str(_settings.get("thinking_level", "default"))
+	var reason_mode := str(_settings.get("reasoning_param_mode", "auto"))
+	var think_hint := (", think=%s" % think_lvl) if think_lvl != "default" else ""
+	_set_status("%s — %s (%d tools, ~%d tok%s%s)..." % [step_label, model, tools.size(), est_tok, saved_hint, think_hint], COL_ACCENT)
 
 	_testing_connection = false
 	_client.send_chat(
@@ -807,6 +862,8 @@ func _dispatch_next_llm_turn() -> void:
 		temp,
 		max_tokens,
 		use_stream,
+		think_lvl,
+		reason_mode,
 	)
 
 
@@ -1800,13 +1857,36 @@ func _append_user_card(text: String, attachments: Array = []) -> void:
 			img_flow.add_child(thumb)
 
 	if not text.is_empty():
+		var is_long := text.length() > USER_CARD_COLLAPSE_CHARS
 		var lbl := Label.new()
-		lbl.text = text
+		lbl.text = (text.left(USER_CARD_PREVIEW_CHARS) + "\n\n... [%d more chars hidden]" % (text.length() - USER_CARD_PREVIEW_CHARS)) if is_long else text
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		lbl.add_theme_font_size_override("font_size", 13)
 		lbl.add_theme_color_override("font_color", COL_TEXT)
 		v.add_child(lbl)
+		if is_long:
+			var expand_btn := Button.new()
+			expand_btn.text = "Show full prompt (%d chars)" % text.length()
+			expand_btn.flat = true
+			expand_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			expand_btn.mouse_filter = Control.MOUSE_FILTER_PASS
+			expand_btn.add_theme_font_size_override("font_size", 11)
+			expand_btn.add_theme_color_override("font_color", COL_ACCENT.lightened(0.2))
+			var expanded := [false]
+			var full_text := text
+			expand_btn.pressed.connect(func() -> void:
+				if _is_scroll_tap_suppressed():
+					return
+				expanded[0] = not expanded[0]
+				if expanded[0]:
+					lbl.text = full_text
+					expand_btn.text = "Collapse prompt"
+				else:
+					lbl.text = full_text.left(USER_CARD_PREVIEW_CHARS) + "\n\n... [%d more chars hidden]" % (full_text.length() - USER_CARD_PREVIEW_CHARS)
+					expand_btn.text = "Show full prompt (%d chars)" % full_text.length()
+			)
+			v.add_child(expand_btn)
 
 
 func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
@@ -2196,6 +2276,40 @@ func _open_settings_modal() -> void:
 	_settings_auto_compact_check.button_pressed = bool(_settings.get("auto_compact", true))
 	body.add_child(_settings_auto_compact_check)
 
+	var think_row := HBoxContainer.new()
+	think_row.add_theme_constant_override("separation", 10)
+	body.add_child(think_row)
+
+	var th_box := VBoxContainer.new()
+	th_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	th_box.add_child(_field_label("Thinking Level"))
+	_settings_think_opt = OptionButton.new()
+	var cur_think := str(_settings.get("thinking_level", "default")).to_lower()
+	var sel_think := 0
+	for i in range(THINKING_LEVELS.size()):
+		var t_item: Dictionary = THINKING_LEVELS[i]
+		_settings_think_opt.add_item(str(t_item["label"]))
+		if str(t_item["id"]) == cur_think:
+			sel_think = i
+	_settings_think_opt.selected = sel_think
+	th_box.add_child(_settings_think_opt)
+	think_row.add_child(th_box)
+
+	var rm_box := VBoxContainer.new()
+	rm_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rm_box.add_child(_field_label("Reasoning Param"))
+	_settings_reason_mode_opt = OptionButton.new()
+	var cur_rmode := str(_settings.get("reasoning_param_mode", "auto")).to_lower()
+	var sel_rmode := 0
+	for i in range(REASONING_MODES.size()):
+		var rm_item: Dictionary = REASONING_MODES[i]
+		_settings_reason_mode_opt.add_item(str(rm_item["label"]))
+		if str(rm_item["id"]) == cur_rmode:
+			sel_rmode = i
+	_settings_reason_mode_opt.selected = sel_rmode
+	rm_box.add_child(_settings_reason_mode_opt)
+	think_row.add_child(rm_box)
+
 	_settings_status_label = Label.new()
 	_settings_status_label.text = ""
 	_settings_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2220,6 +2334,8 @@ func _open_settings_modal() -> void:
 			0.0,
 			16,
 			false,
+			"default",
+			"none",
 		)
 	)
 	actions.add_child(test_btn)
@@ -2242,6 +2358,10 @@ func _open_settings_modal() -> void:
 		_settings["smart_token_saver"] = _settings_token_saver_check.button_pressed
 		_settings["auto_compact"] = _settings_auto_compact_check.button_pressed
 		_settings["image_max_dim"] = int(_settings_img_dim_spin.value)
+		if _settings_think_opt != null and _settings_think_opt.selected >= 0 and _settings_think_opt.selected < THINKING_LEVELS.size():
+			_settings["thinking_level"] = str((THINKING_LEVELS[_settings_think_opt.selected] as Dictionary)["id"])
+		if _settings_reason_mode_opt != null and _settings_reason_mode_opt.selected >= 0 and _settings_reason_mode_opt.selected < REASONING_MODES.size():
+			_settings["reasoning_param_mode"] = str((REASONING_MODES[_settings_reason_mode_opt.selected] as Dictionary)["id"])
 		MCPAIStoreRef.save_settings(_settings)
 		_refresh_header_badges()
 		_close_modal()
@@ -2830,7 +2950,8 @@ func _refresh_attachments_strip() -> void:
 		return
 	for ch in _attachments_strip.get_children():
 		ch.queue_free()
-	_attachments_strip.visible = not _pending_attachments.is_empty()
+	var has_any := (not _pending_attachments.is_empty()) or (not _pending_pasted_blocks.is_empty())
+	_attachments_strip.visible = has_any
 	if _attach_btn != null and is_instance_valid(_attach_btn):
 		_attach_btn.text = "+ Img" if _pending_attachments.is_empty() else ("Img (%d)" % _pending_attachments.size())
 
@@ -2882,6 +3003,44 @@ func _refresh_attachments_strip() -> void:
 				_refresh_attachments_strip()
 		)
 		row.add_child(rm_btn)
+
+	# Pasted long-prompt chips (keeps Android TextEdit responsive with zero lag/truncation).
+	for j in range(_pending_pasted_blocks.size()):
+		var blk: Dictionary = _pending_pasted_blocks[j]
+		var btxt := str(blk.get("text", ""))
+		var bchars := btxt.length()
+		var blines := int(blk.get("lines", 1))
+		var pchip := PanelContainer.new()
+		pchip.add_theme_stylebox_override("panel", _style_box(COL_SURFACE_ALT, COL_ACCENT, 8, 8, 6, 1))
+		_attachments_strip.add_child(pchip)
+
+		var prow := HBoxContainer.new()
+		prow.add_theme_constant_override("separation", 6)
+		pchip.add_child(prow)
+
+		var view_btn := Button.new()
+		view_btn.text = "Pasted text (%d chars, %d lines)" % [bchars, blines]
+		view_btn.flat = true
+		view_btn.add_theme_font_size_override("font_size", 11)
+		view_btn.add_theme_color_override("font_color", COL_TEXT)
+		var pidx := j
+		view_btn.pressed.connect(func() -> void:
+			_open_pasted_preview_modal(pidx)
+		)
+		prow.add_child(view_btn)
+
+		var prm_btn := Button.new()
+		prm_btn.text = "x"
+		prm_btn.custom_minimum_size = Vector2(26, 26)
+		prm_btn.add_theme_font_size_override("font_size", 12)
+		prm_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.2))
+		prm_btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 6, 4, 2, 1))
+		prm_btn.pressed.connect(func() -> void:
+			if pidx >= 0 and pidx < _pending_pasted_blocks.size():
+				_pending_pasted_blocks.remove_at(pidx)
+				_refresh_attachments_strip()
+		)
+		prow.add_child(prm_btn)
 
 
 func _make_image_thumb_button(att: Dictionary, box_size: Vector2) -> Button:
@@ -2957,13 +3116,193 @@ func _is_scroll_tap_suppressed() -> bool:
 	return _touch_dragging or Time.get_ticks_msec() < _suppress_card_tap_until_ms
 
 
-# --- @file Mentions ---
+# --- Thinking Level Picker & Safe Long-Prompt Paste ---
 
-func _on_input_text_changed() -> void:
+func _thinking_chip_label() -> String:
+	var cur := str(_settings.get("thinking_level", "default")).to_lower()
+	for t_item in THINKING_LEVELS:
+		if str((t_item as Dictionary)["id"]) == cur:
+			return str((t_item as Dictionary)["chip"])
+	return "Think: Auto"
+
+
+func _refresh_think_badge() -> void:
+	if _think_btn == null or not is_instance_valid(_think_btn):
+		return
+	var cur := str(_settings.get("thinking_level", "default")).to_lower()
+	_think_btn.text = _thinking_chip_label()
+	if cur != "default" and cur != "off":
+		_think_btn.add_theme_stylebox_override("normal", _style_box(Color(0.14, 0.23, 0.34), COL_ACCENT, 7, 10, 6, 1))
+		_think_btn.add_theme_color_override("font_color", COL_TEXT)
+	else:
+		_think_btn.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 7, 10, 6, 1))
+		_think_btn.add_theme_color_override("font_color", COL_MUTED if cur == "off" else COL_TEXT)
+
+
+func _open_thinking_modal() -> void:
+	var body := _open_modal("Thinking / Reasoning Level")
+	var info := Label.new()
+	info.text = "Applies to thinking models (OpenAI, OpenRouter, NanoGPT, Gemini, Qwen, GLM, DeepSeek). If a model rejects the parameter, it automatically retries without it."
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.add_theme_font_size_override("font_size", 11)
+	info.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(info)
+
+	var cur := str(_settings.get("thinking_level", "default")).to_lower()
+	for t_item in THINKING_LEVELS:
+		var td: Dictionary = t_item
+		var tid := str(td["id"])
+		var btn := Button.new()
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.custom_minimum_size = Vector2(0, 44)
+		var mark := "● " if tid == cur else "   "
+		btn.text = "%s%s — %s" % [mark, str(td["label"]), str(td["desc"])]
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_stylebox_override(
+			"normal",
+			_style_box(Color(0.14, 0.23, 0.34) if tid == cur else COL_SURFACE_ALT, COL_ACCENT if tid == cur else COL_BORDER, 8, 10, 8, 1)
+		)
+		btn.add_theme_color_override("font_color", COL_TEXT)
+		btn.pressed.connect(func() -> void:
+			_settings["thinking_level"] = tid
+			MCPAIStoreRef.save_settings(_settings)
+			_refresh_think_badge()
+			_close_modal()
+			_set_status("Thinking level set to: %s" % str(td["label"]), COL_OK)
+		)
+		body.add_child(btn)
+
+
+func _sanitize_prompt_text(raw: String) -> String:
+	var clean := raw.replace("\r\n", "\n").replace("\r", "\n")
+	if clean.contains(char(0)):
+		clean = clean.replace(char(0), "")
+	return clean
+
+
+func _update_input_wrap_mode(text: String) -> void:
+	if _input_edit == null:
+		return
+	var should_disable_wrap := text.length() > WRAP_DISABLE_CHAR_LIMIT
+	if not should_disable_wrap and text.length() > WRAP_DISABLE_LINE_LIMIT:
+		for line in text.split("\n"):
+			if line.length() > WRAP_DISABLE_LINE_LIMIT:
+				should_disable_wrap = true
+				break
+	var target_mode := TextEdit.LINE_WRAPPING_NONE if should_disable_wrap else TextEdit.LINE_WRAPPING_BOUNDARY
+	if _input_edit.wrap_mode != target_mode:
+		_input_edit.wrap_mode = target_mode
+
+
+func _set_input_text_safe(text: String) -> void:
+	if _input_edit == null:
+		return
+	var clean := _sanitize_prompt_text(text)
+	_updating_input_programmatically = true
+	_update_input_wrap_mode(clean)
+	_input_edit.text = clean
+	_last_input_text_len = clean.length()
+	_updating_input_programmatically = false
+
+
+func _add_pasted_block(raw_text: String) -> void:
+	var clean := _sanitize_prompt_text(raw_text)
+	if clean.strip_edges().is_empty():
+		return
+	var line_count := clean.count("\n") + 1
+	_pending_pasted_blocks.append({
+		"text": clean,
+		"lines": line_count,
+	})
+	_refresh_attachments_strip()
+
+
+func _on_paste_prompt_pressed() -> void:
+	var clip := _sanitize_prompt_text(DisplayServer.clipboard_get())
+	if clip.strip_edges().is_empty():
+		_set_status("Clipboard is empty.", COL_WARN)
+		return
+	if clip.length() > PASTE_CHIP_AUTO_FOLD_CHARS:
+		_add_pasted_block(clip)
+		_set_status("Pasted %d chars safely as a chip — add any note and tap Send." % clip.length(), COL_OK)
+		return
 	if _input_edit == null:
 		return
 	var cur := _input_edit.text
+	var joined := (cur + clip) if cur.is_empty() or cur.ends_with("\n") or cur.ends_with(" ") else (cur + "\n" + clip)
+	if joined.length() > INPUT_AUTO_FOLD_CHARS:
+		_add_pasted_block(joined)
+		_set_input_text_safe("")
+		_set_status("Combined long prompt (%d chars) folded into a chip." % joined.length(), COL_OK)
+		return
+	_set_input_text_safe(joined)
+	_input_edit.set_caret_line(maxi(0, _input_edit.get_line_count() - 1))
+	_input_edit.set_caret_column(_input_edit.get_line(maxi(0, _input_edit.get_line_count() - 1)).length())
+	_input_edit.grab_focus()
+	_set_status("Pasted %d chars." % clip.length(), COL_OK)
+
+
+func _open_pasted_preview_modal(idx: int) -> void:
+	if idx < 0 or idx >= _pending_pasted_blocks.size():
+		return
+	var blk: Dictionary = _pending_pasted_blocks[idx]
+	var full_txt := str(blk.get("text", ""))
+	var body := _open_modal("Pasted Prompt (%d chars)" % full_txt.length())
+	var note := Label.new()
+	note.text = "Stored safely outside the main input box so Android won't freeze. Full text is sent verbatim when you tap Send."
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 11)
+	note.add_theme_color_override("font_color", COL_MUTED)
+	body.add_child(note)
+
+	var preview := TextEdit.new()
+	preview.custom_minimum_size = Vector2(0, 260)
+	preview.editable = false
+	preview.wrap_mode = TextEdit.LINE_WRAPPING_NONE
+	preview.scroll_smooth = true
+	var show_limit := 16000
+	preview.text = (full_txt.left(show_limit) + "\n\n... [preview capped; all %d chars will still be sent]" % full_txt.length()) if full_txt.length() > show_limit else full_txt
+	preview.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 8, 8, 8, 1))
+	preview.add_theme_color_override("font_color", COL_TEXT)
+	body.add_child(preview)
+
+	var rm_btn := _make_chip_button("Remove Pasted Text", Color(0.28, 0.14, 0.15))
+	rm_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.25))
+	rm_btn.pressed.connect(func() -> void:
+		if idx >= 0 and idx < _pending_pasted_blocks.size():
+			_pending_pasted_blocks.remove_at(idx)
+			_refresh_attachments_strip()
+		_close_modal()
+	)
+	body.add_child(rm_btn)
+
+
+# --- @file Mentions ---
+
+func _on_input_text_changed() -> void:
+	if _input_edit == null or _updating_input_programmatically:
+		return
+	var cur := _input_edit.text
 	var cur_len := cur.length()
+	var delta := cur_len - _last_input_text_len
+
+	# Strip null bytes that can truncate TextEdit C-strings on Android.
+	if cur.contains(char(0)) or cur.contains("\r"):
+		var clean := _sanitize_prompt_text(cur)
+		_set_input_text_safe(clean)
+		cur = clean
+		cur_len = clean.length()
+
+	# Fold very large direct pastes out of TextEdit to avoid Android TextServer ANRs/freezes.
+	if cur_len > INPUT_AUTO_FOLD_CHARS and delta > INPUT_LARGE_INSERT_DELTA:
+		_add_pasted_block(cur)
+		_set_input_text_safe("")
+		_set_status("Long paste (%d chars) folded into a chip to keep Android smooth." % cur_len, COL_OK)
+		return
+
+	_update_input_wrap_mode(cur)
+
 	if cur_len == _last_input_text_len + 1:
 		var col := _input_edit.get_caret_column()
 		var line_idx := _input_edit.get_caret_line()

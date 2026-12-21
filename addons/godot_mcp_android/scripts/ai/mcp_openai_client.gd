@@ -65,6 +65,8 @@ func send_chat(
 	temperature: float = 0.3,
 	max_tokens: int = 4096,
 	use_stream: bool = true,
+	thinking_level: String = "default",
+	reasoning_param_mode: String = "auto",
 ) -> void:
 	if _active:
 		cancel()
@@ -87,7 +89,55 @@ func send_chat(
 		payload["tools"] = tools
 		payload["tool_choice"] = "auto"
 
-	_launch_worker(Mode.CHAT, url_info, api_key, HTTPClient.METHOD_POST, payload, use_stream)
+	var applied_reasoning := _apply_thinking_level(payload, str(url_info.get("host", "")), thinking_level, reasoning_param_mode)
+
+	_launch_worker(Mode.CHAT, url_info, api_key, HTTPClient.METHOD_POST, payload, use_stream, applied_reasoning)
+
+
+static func _apply_thinking_level(payload: Dictionary, host: String, thinking_level: String, mode: String) -> bool:
+	var lvl := thinking_level.strip_edges().to_lower()
+	if lvl.is_empty() or lvl == "default" or lvl == "auto":
+		return false
+	var effort := lvl
+	match lvl:
+		"off", "none":
+			effort = "none"
+		"minimal", "low", "medium", "high", "xhigh", "max":
+			effort = lvl
+		_:
+			return false
+
+	var fmt := mode.strip_edges().to_lower()
+	if fmt == "none":
+		return false
+	if fmt.is_empty() or fmt == "auto":
+		var h := host.to_lower()
+		if h.contains("openrouter.ai"):
+			fmt = "openrouter"
+		else:
+			fmt = "openai"
+
+	if fmt == "openrouter":
+		payload["reasoning"] = {"effort": effort}
+	else:
+		payload["reasoning_effort"] = effort
+	return true
+
+
+static func _is_unsupported_reasoning_error(error_text: String) -> bool:
+	var low := error_text.to_lower()
+	if not (low.contains("reasoning") or low.contains("thinking") or low.contains("effort")):
+		return false
+	return (
+		low.contains("unknown")
+		or low.contains("unsupported")
+		or low.contains("invalid")
+		or low.contains("not allowed")
+		or low.contains("not supported")
+		or low.contains("extra")
+		or low.contains("unrecognized")
+		or low.contains("additional")
+	)
 
 
 func fetch_models(base_url: String, api_key: String) -> void:
@@ -99,7 +149,7 @@ func fetch_models(base_url: String, api_key: String) -> void:
 		request_failed.emit(str(url_info.get("error", "Invalid base URL")), 0)
 		return
 
-	_launch_worker(Mode.MODELS, url_info, api_key, HTTPClient.METHOD_GET, {}, false)
+	_launch_worker(Mode.MODELS, url_info, api_key, HTTPClient.METHOD_GET, {}, false, false)
 
 
 func _launch_worker(
@@ -109,6 +159,7 @@ func _launch_worker(
 	method: int,
 	payload: Dictionary,
 	accept_sse: bool,
+	has_reasoning_param: bool = false,
 ) -> void:
 	_reap_finished_threads()
 
@@ -122,7 +173,7 @@ func _launch_worker(
 
 	var headers := PackedStringArray()
 	# Godot 4 HTTPClient adds the Host header automatically; duplicating it breaks strict proxies/CDNs.
-	headers.append("User-Agent: Godot-MCP-Android/0.5.9")
+	headers.append("User-Agent: Godot-MCP-Android/0.6.1")
 	headers.append("Accept: %s" % ("text/event-stream, application/json" if accept_sse else "application/json"))
 	headers.append("Accept-Encoding: identity")
 	headers.append("Connection: close")
@@ -142,6 +193,7 @@ func _launch_worker(
 		"headers": headers,
 		"payload": payload.duplicate(true),
 		"use_stream": accept_sse,
+		"has_reasoning_param": has_reasoning_param,
 	}
 
 	var thread := Thread.new()
@@ -256,6 +308,8 @@ func _worker_entry(job: Dictionary) -> void:
 	var headers: PackedStringArray = job["headers"]
 	var use_stream := bool(job["use_stream"])
 	var payload: Dictionary = job["payload"]
+	var has_reasoning := bool(job.get("has_reasoning_param", false))
+	var stripped_reasoning := false
 
 	var body_bytes := PackedByteArray()
 	if method == HTTPClient.METHOD_POST:
@@ -264,11 +318,13 @@ func _worker_entry(job: Dictionary) -> void:
 
 	var last_error := ""
 	var last_code := 0
-	for attempt in range(MAX_CONNECT_RETRIES + 1):
+	for attempt in range(MAX_CONNECT_RETRIES + 2):
 		if _is_cancelled(req_id):
 			_clear_cancel_flag(req_id)
 			return
-		if attempt > 0:
+		if attempt > 0 and not stripped_reasoning:
+			if attempt > MAX_CONNECT_RETRIES:
+				break
 			_push_event(req_id, {"type": "status", "text": "Connection dropped — retrying %s..." % host})
 			var wait_until := Time.get_ticks_msec() + RETRY_DELAY_MS
 			while Time.get_ticks_msec() < wait_until:
@@ -285,6 +341,16 @@ func _worker_entry(job: Dictionary) -> void:
 			return
 		last_error = str(outcome.get("error", "Connection error"))
 		last_code = int(outcome.get("code", 0))
+		# If a provider rejects reasoning/thinking fields (e.g. non-reasoning model), retry once without them.
+		if has_reasoning and not stripped_reasoning and (last_code == 400 or last_code == 422) and _is_unsupported_reasoning_error(last_error):
+			stripped_reasoning = true
+			has_reasoning = false
+			payload.erase("reasoning_effort")
+			payload.erase("reasoning")
+			body_bytes = JSON.stringify(payload).to_utf8_buffer()
+			body_kb = float(body_bytes.size()) / 1024.0
+			_push_event(req_id, {"type": "status", "text": "Model rejected thinking level — retrying without it..."})
+			continue
 		if not bool(outcome.get("retryable", false)):
 			break
 
@@ -642,6 +708,15 @@ func _handle_sse_line(req_id: int, raw_line: String, response_code: int, state: 
 	var r_var: Variant = delta.get("reasoning_content", delta.get("reasoning", null))
 	if typeof(r_var) == TYPE_STRING:
 		reasoning_chunk = r_var
+	elif typeof(delta.get("reasoning_details", null)) == TYPE_ARRAY:
+		var r_parts: Array[String] = []
+		for rd in (delta["reasoning_details"] as Array):
+			if typeof(rd) == TYPE_DICTIONARY:
+				var rt := str((rd as Dictionary).get("text", ""))
+				if not rt.is_empty():
+					r_parts.append(rt)
+		reasoning_chunk = "".join(r_parts)
+	if not reasoning_chunk.is_empty():
 		state["accum_reasoning"] = str(state["accum_reasoning"]) + reasoning_chunk
 
 	if not content_chunk.is_empty() or not reasoning_chunk.is_empty():
