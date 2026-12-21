@@ -72,14 +72,19 @@
     - Added standalone **`ProbeLogger`** inside `mcp_runtime_probe.gd` (`OS.add_logger()` / `OS.remove_logger()`) that automatically captures all running-game logs/errors/warnings into a `Mutex`-protected ring buffer and pushes updates throttled every `0.25s`. Preserves the last run's cached logs on stop/crash (clears only when a new run starts).
     - Upgraded **`get_game_output`** (`runtime_tools.gd`) with `level` filter, `max_lines`, formatted `lines`, error/warning counts, and post-crash fallback to cached last-run logs.
     - Upgraded **`Fix Err`** chip (`mcp_ai_chat_panel.gd`) to query `get_editor_log` (`errors_and_warnings`) and fixed `get_game_output` parsing (previously checked nonexistent `output` key instead of `lines`/`entries`).
+26. **Non-Blocking Threaded AI HTTP Client, Transient-Drop Retry & Unlimited Tool Steps (v0.5.9)**:
+    - Moved `MCPOpenAIClient` networking (`JSON.stringify`, `connect_to_host`, TLS handshake, `request_raw`, `poll`, SSE parsing) onto a background **`Thread`** with a `Mutex`-protected event queue so slow/failed API connections never hang the Godot 4.8 Android editor UI.
+    - Added automatic 1-time transient retry before headers (`600ms` backoff), safe EOF completion on `Connection: close` responses during `STATUS_BODY`, and descriptive error messages showing `host:port`, phase, payload size in KB, and `HTTPClient` status.
+    - Capped auto-compact transcript input at `48000` chars and stopped cleanly on auto-compact network failures (`status_code == 0`) instead of double-hammering a dead connection with a larger uncompacted payload.
+    - Raised **Max Tool Steps** in Settings from `1–50` to **`0–500`** (`0` = unlimited, use **Stop** anytime).
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.8)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.5.9)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.8"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.5.9"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:

@@ -24,6 +24,7 @@ const EST_IMAGE_TOKENS := 765
 const AUTO_COMPACT_MIN_MESSAGES := 22
 const AUTO_COMPACT_HARD_MESSAGES := 34
 const AUTO_COMPACT_KEEP_TAIL := 8
+const AUTO_COMPACT_MAX_TRANSCRIPT_CHARS := 48000
 const MAX_UNDO_SNAPSHOTS := 20
 const TOUCH_DRAG_THRESHOLD_PX := 12.0
 
@@ -772,10 +773,10 @@ func _dispatch_next_llm_turn() -> void:
 		_set_busy(false)
 		return
 
-	var max_steps := maxi(1, int(_settings.get("max_steps", 25)))
-	if _step_count >= max_steps:
+	var max_steps := int(_settings.get("max_steps", 25))
+	if max_steps > 0 and _step_count >= max_steps:
 		_set_busy(false)
-		_append_notice_card("Paused after %d tool steps (adjust Max Steps in Settings to continue)." % max_steps, COL_WARN)
+		_append_notice_card("Paused after %d tool steps (raise Max Tool Steps or set 0 for unlimited in Settings)." % max_steps, COL_WARN)
 		_set_status("Max steps reached (%d)." % max_steps, COL_WARN)
 		_persist_chat()
 		return
@@ -793,7 +794,8 @@ func _dispatch_next_llm_turn() -> void:
 	_append_assistant_card(_active_assistant_entry, true)
 	var est_tok := _estimate_messages_tokens(req_messages)
 	var saved_hint := (", saved ~%d" % _last_saved_tokens) if _last_saved_tokens > 0 else ""
-	_set_status("Step %d/%d — %s (%d tools, ~%d tok%s)..." % [_step_count, max_steps, model, tools.size(), est_tok, saved_hint], COL_ACCENT)
+	var step_label := ("Step %d" % _step_count) if max_steps <= 0 else ("Step %d/%d" % [_step_count, max_steps])
+	_set_status("%s — %s (%d tools, ~%d tok%s)..." % [step_label, model, tools.size(), est_tok, saved_hint], COL_ACCENT)
 
 	_testing_connection = false
 	_client.send_chat(
@@ -1427,6 +1429,10 @@ func _start_compact_request(is_auto: bool) -> void:
 					call_names.append(str(fn_d.get("name", "tool")))
 			transcript_lines.append("TOOL_CALLS: %s" % ", ".join(call_names))
 
+	var joined_transcript := "\n\n".join(transcript_lines)
+	if joined_transcript.length() > AUTO_COMPACT_MAX_TRANSCRIPT_CHARS:
+		joined_transcript = "...[earliest turns omitted]\n\n" + joined_transcript.right(AUTO_COMPACT_MAX_TRANSCRIPT_CHARS)
+
 	var compact_prompt: Array = [
 		{
 			"role": "system",
@@ -1434,7 +1440,7 @@ func _start_compact_request(is_auto: bool) -> void:
 		},
 		{
 			"role": "user",
-			"content": "Summarize accurately now:\n\n" + "\n\n".join(transcript_lines),
+			"content": "Summarize accurately now:\n\n" + joined_transcript,
 		},
 	]
 
@@ -1706,12 +1712,17 @@ func _on_request_failed(error_message: String, status_code: int) -> void:
 		_compacting_chat = false
 		var resume_send := _pending_send_after_compact
 		_pending_send_after_compact = false
-		if resume_send:
-			_set_status("Auto-compact skipped; sending message...", COL_WARN)
+		# Only bypass compact and send directly on HTTP errors (e.g. 400/413/429).
+		# On network/connection failure (status_code == 0), stop cleanly instead of hammering the dead socket with a bigger payload.
+		if resume_send and status_code > 0:
+			_set_status("Auto-compact skipped (HTTP %d); sending message..." % status_code, COL_WARN)
 			_dispatch_next_llm_turn()
 			return
 		_set_busy(false)
-		_set_status("Compact failed: %s" % error_message.left(100), COL_WARN)
+		var label := "Auto-compact network error: " if resume_send else "Compact failed: "
+		_append_notice_card(label + error_message, COL_ERR)
+		_set_status("Error: %s" % error_message.left(120), COL_ERR)
+		_persist_chat()
 		return
 	if _active_stream_label != null and str(_active_assistant_entry.get("text", "")).is_empty():
 		_display_entries.erase(_active_assistant_entry)
@@ -2150,12 +2161,13 @@ func _open_settings_modal() -> void:
 	num_row.add_child(m_box)
 
 	var s_box := VBoxContainer.new()
-	s_box.add_child(_field_label("Max Tool Steps"))
+	s_box.add_child(_field_label("Max Tool Steps (0=∞)"))
 	_settings_max_steps_spin = SpinBox.new()
-	_settings_max_steps_spin.min_value = 1
-	_settings_max_steps_spin.max_value = 50
+	_settings_max_steps_spin.min_value = 0
+	_settings_max_steps_spin.max_value = 500
 	_settings_max_steps_spin.step = 1
 	_settings_max_steps_spin.value = int(_settings.get("max_steps", 25))
+	_settings_max_steps_spin.tooltip_text = "Max autonomous tool steps per message (1–500, or 0 for unlimited — use Stop anytime)."
 	s_box.add_child(_settings_max_steps_spin)
 	num_row.add_child(s_box)
 
