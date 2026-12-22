@@ -29,9 +29,10 @@ const MAX_UNDO_SNAPSHOTS := 20
 const TOUCH_DRAG_THRESHOLD_PX := 12.0
 const WRAP_DISABLE_CHAR_LIMIT := 4000
 const WRAP_DISABLE_LINE_LIMIT := 600
-const PASTE_CHIP_AUTO_FOLD_CHARS := 2500
-const INPUT_AUTO_FOLD_CHARS := 6000
-const INPUT_LARGE_INSERT_DELTA := 1500
+const PASTE_CHIP_AUTO_FOLD_CHARS := 400
+const PASTE_CHIP_AUTO_FOLD_LINES := 4
+const INPUT_AUTO_FOLD_CHARS := 1200
+const INPUT_LARGE_INSERT_DELTA := 350
 const USER_CARD_COLLAPSE_CHARS := 1800
 const USER_CARD_PREVIEW_CHARS := 900
 const THINKING_LEVELS := [
@@ -80,6 +81,7 @@ var _running_loop: bool = false
 var _cancel_requested: bool = false
 var _step_count: int = 0
 var _active_stream_label: Label = null
+var _active_role_label: Label = null
 var _active_thinking_label: Label = null
 var _active_thinking_toggle: Button = null
 var _active_assistant_entry: Dictionary = {}
@@ -118,6 +120,7 @@ var _tools_btn: Button
 var _skills_btn: Button
 var _server_btn: Button
 var _status_label: Label
+var _timer_label: Label = null
 var _scroll: ScrollContainer
 var _messages_vbox: VBoxContainer
 var _empty_state: VBoxContainer
@@ -163,6 +166,10 @@ var _server_http_port_spin: SpinBox = null
 var _server_ws_port_spin: SpinBox = null
 var _server_notice_lbl: Label = null
 var _last_server_poll_ms: int = 0
+var _total_worked_ms: int = 0
+var _turn_started_ms: int = 0
+var _last_turn_worked_ms: int = 0
+var _last_timer_tick_ms: int = 0
 
 
 func setup(editor_interface: EditorInterface, dispatcher: MCPDispatcherRef, plugin: EditorPlugin = null) -> void:
@@ -225,6 +232,9 @@ func _process(delta: float) -> void:
 				_auto_scroll_pending = true
 
 	var now_ms := Time.get_ticks_msec()
+	if _running_loop and now_ms - _last_timer_tick_ms >= 250:
+		_last_timer_tick_ms = now_ms
+		_refresh_timer_label()
 	if now_ms - _last_server_poll_ms >= 1000:
 		_last_server_poll_ms = now_ms
 		_refresh_server_badge()
@@ -347,12 +357,28 @@ func _build_ui() -> void:
 	status_bar.add_theme_stylebox_override("panel", _style_box(Color(0.086, 0.114, 0.145), COL_BORDER, 0, 12, 4, 0))
 	_root_vbox.add_child(status_bar)
 
+	var status_row := HBoxContainer.new()
+	status_row.add_theme_constant_override("separation", 10)
+	status_bar.add_child(status_row)
+
 	_status_label = Label.new()
 	_status_label.text = "Ready — direct in-process MCP tool access (no localhost lag)."
+	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_label.add_theme_font_size_override("font_size", 11)
 	_status_label.add_theme_color_override("font_color", COL_MUTED)
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_bar.add_child(_status_label)
+	status_row.add_child(_status_label)
+
+	_timer_label = Label.new()
+	_timer_label.text = ""
+	_timer_label.visible = false
+	_timer_label.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_timer_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_timer_label.tooltip_text = "Live agent working time & total worked time for this chat"
+	_timer_label.add_theme_font_size_override("font_size", 11)
+	_timer_label.add_theme_color_override("font_color", COL_MUTED)
+	status_row.add_child(_timer_label)
 
 	# -- Scrollable Message Feed --
 	_scroll = ScrollContainer.new()
@@ -501,7 +527,7 @@ func _build_ui() -> void:
 	_input_edit.custom_minimum_size = Vector2(0, 64)
 	_input_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	_input_edit.scroll_fit_content_height = false
-	_input_edit.scroll_smooth = true
+	_input_edit.scroll_smooth = false
 	_input_edit.scroll_v_scroll_speed = 40.0
 	_input_edit.context_menu_enabled = true
 	_input_edit.middle_mouse_paste_enabled = true
@@ -693,11 +719,75 @@ func _set_status(text: String, color: Color = COL_MUTED) -> void:
 		_status_label.add_theme_color_override("font_color", color)
 
 
+static func _format_duration_ms(ms: int) -> String:
+	var total_s := maxi(0, int(ms / 1000))
+	var h := int(total_s / 3600)
+	var m := int((total_s % 3600) / 60)
+	var s := total_s % 60
+	if h > 0:
+		return "%dh %02dm %02ds" % [h, m, s]
+	if m > 0:
+		return "%dm %02ds" % [m, s]
+	return "%ds" % s
+
+
+func _get_current_turn_elapsed_ms() -> int:
+	if _running_loop and _turn_started_ms > 0:
+		return maxi(0, Time.get_ticks_msec() - _turn_started_ms)
+	return _last_turn_worked_ms
+
+
+func _get_total_worked_ms_live() -> int:
+	if _running_loop and _turn_started_ms > 0:
+		return _total_worked_ms + maxi(0, Time.get_ticks_msec() - _turn_started_ms)
+	return _total_worked_ms
+
+
+func _refresh_timer_label() -> void:
+	if _timer_label == null:
+		return
+	var live_total := _get_total_worked_ms_live()
+	if _running_loop and _turn_started_ms > 0:
+		var cur_ms := _get_current_turn_elapsed_ms()
+		var cur_txt := _format_duration_ms(cur_ms)
+		if _total_worked_ms > 0:
+			_timer_label.text = "Working %s • Total %s" % [cur_txt, _format_duration_ms(live_total)]
+		else:
+			_timer_label.text = "Working %s" % cur_txt
+		_timer_label.add_theme_color_override("font_color", COL_ACCENT.lightened(0.2))
+		_timer_label.visible = true
+		if _active_role_label != null and is_instance_valid(_active_role_label):
+			_active_role_label.text = "AI • %s" % cur_txt
+	elif live_total > 0:
+		if _last_turn_worked_ms > 0 and _last_turn_worked_ms < live_total:
+			_timer_label.text = "Last %s • Total %s" % [_format_duration_ms(_last_turn_worked_ms), _format_duration_ms(live_total)]
+		else:
+			_timer_label.text = "Total %s" % _format_duration_ms(live_total)
+		_timer_label.add_theme_color_override("font_color", COL_MUTED)
+		_timer_label.visible = true
+	else:
+		_timer_label.text = ""
+		_timer_label.visible = false
+
+
 func _set_busy(busy: bool) -> void:
+	if busy and not _running_loop:
+		_turn_started_ms = Time.get_ticks_msec()
+		_last_timer_tick_ms = _turn_started_ms
+	elif not busy and _running_loop:
+		var elapsed := maxi(0, Time.get_ticks_msec() - _turn_started_ms) if _turn_started_ms > 0 else 0
+		_total_worked_ms += elapsed
+		_last_turn_worked_ms = elapsed
+		_turn_started_ms = 0
+		if not _active_assistant_entry.is_empty():
+			_active_assistant_entry["worked_ms"] = elapsed
+		if _active_role_label != null and is_instance_valid(_active_role_label):
+			_active_role_label.text = "AI • %s" % _format_duration_ms(elapsed) if elapsed >= 1000 else "AI"
 	_running_loop = busy
 	_send_btn.visible = not busy
 	_stop_btn.visible = busy
 	_status_dot.color = COL_ACCENT if busy else COL_OK
+	_refresh_timer_label()
 
 
 # --- Chat Persistence ---
@@ -711,6 +801,10 @@ func _load_initial_chat() -> void:
 			_chat_title = str(data.get("title", "Chat"))
 			_display_entries = (data.get("display_entries", []) as Array).duplicate(true)
 			_api_messages = (data.get("api_messages", []) as Array).duplicate(true)
+			_total_worked_ms = maxi(0, int(data.get("total_worked_ms", 0)))
+			_last_turn_worked_ms = 0
+			_turn_started_ms = 0
+			_refresh_timer_label()
 			_rebuild_feed()
 			return
 	_start_new_chat()
@@ -727,9 +821,13 @@ func _start_new_chat() -> void:
 	_last_saved_tokens = 0
 	_last_prompt_tokens = 0
 	_total_session_tokens = 0
+	_total_worked_ms = 0
+	_last_turn_worked_ms = 0
+	_turn_started_ms = 0
 	_pending_attachments.clear()
 	_pending_pasted_blocks.clear()
 	_refresh_attachments_strip()
+	_refresh_timer_label()
 	_settings["active_chat_id"] = _chat_id
 	MCPAIStoreRef.save_settings(_settings)
 	_rebuild_feed()
@@ -739,7 +837,7 @@ func _start_new_chat() -> void:
 func _persist_chat() -> void:
 	if _chat_id.is_empty():
 		_chat_id = MCPAIStoreRef.new_chat_id()
-	MCPAIStoreRef.save_chat(_chat_id, _chat_title, _display_entries, _api_messages)
+	MCPAIStoreRef.save_chat(_chat_id, _chat_title, _display_entries, _api_messages, _get_total_worked_ms_live())
 	_settings["active_chat_id"] = _chat_id
 	MCPAIStoreRef.save_settings(_settings)
 
@@ -772,7 +870,7 @@ func _on_send_pressed() -> void:
 		_open_settings_modal()
 		return
 
-	_set_input_text_safe("")
+	_set_input_text_safe("", true)
 	_pending_attachments.clear()
 	_pending_pasted_blocks.clear()
 	_refresh_attachments_strip()
@@ -813,8 +911,9 @@ func _on_stop_pressed() -> void:
 		_tool_approval_decided.emit("cancel")
 	_client.cancel()
 	_set_busy(false)
-	_set_status("Stopped.", COL_WARN)
+	_set_status("Stopped after %s." % _format_duration_ms(_last_turn_worked_ms), COL_WARN)
 	_active_stream_label = null
+	_active_role_label = null
 	_active_thinking_label = null
 	_active_thinking_toggle = null
 	_persist_chat()
@@ -828,8 +927,9 @@ func _dispatch_next_llm_turn() -> void:
 	var max_steps := int(_settings.get("max_steps", 25))
 	if max_steps > 0 and _step_count >= max_steps:
 		_set_busy(false)
-		_append_notice_card("Paused after %d tool steps (raise Max Tool Steps or set 0 for unlimited in Settings)." % max_steps, COL_WARN)
-		_set_status("Max steps reached (%d)." % max_steps, COL_WARN)
+		var paused_dur := _format_duration_ms(_last_turn_worked_ms)
+		_append_notice_card("Paused after %d tool steps (%s; raise Max Tool Steps or set 0 for unlimited in Settings)." % [max_steps, paused_dur], COL_WARN)
+		_set_status("Max steps reached (%d, %s)." % [max_steps, paused_dur], COL_WARN)
 		_persist_chat()
 		return
 
@@ -1377,6 +1477,7 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 			last.queue_free()
 
 	_active_stream_label = null
+	_active_role_label = null
 	_active_thinking_label = null
 	_active_thinking_toggle = null
 
@@ -1387,7 +1488,6 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 	if not tool_calls.is_empty():
 		api_assistant["tool_calls"] = tool_calls
 	_api_messages.append(api_assistant)
-	_persist_chat()
 
 	if not usage.is_empty():
 		_last_prompt_tokens = int(usage.get("prompt_tokens", 0))
@@ -1396,6 +1496,8 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 	if tool_calls.is_empty():
 		_set_busy(false)
 		var parts: Array[String] = []
+		if _last_turn_worked_ms > 0:
+			parts.append(_format_duration_ms(_last_turn_worked_ms))
 		if not usage.is_empty():
 			parts.append("%d tok" % int(usage.get("total_tokens", 0)))
 		if _last_saved_tokens > 0:
@@ -1403,10 +1505,12 @@ func _on_chat_completed(message: Dictionary, usage: Dictionary) -> void:
 		if _total_session_tokens > 0:
 			parts.append("chat %d" % _total_session_tokens)
 		var tok_info := (" (%s)" % ", ".join(parts)) if not parts.is_empty() else ""
+		_persist_chat()
 		_set_status("Done%s." % tok_info, COL_OK)
 		_request_scroll_bottom()
 		return
 
+	_persist_chat()
 	_execute_tool_calls_async(tool_calls)
 
 
@@ -1778,19 +1882,20 @@ func _on_request_failed(error_message: String, status_code: int) -> void:
 		_set_busy(false)
 		var label := "Auto-compact network error: " if resume_send else "Compact failed: "
 		_append_notice_card(label + error_message, COL_ERR)
-		_set_status("Error: %s" % error_message.left(120), COL_ERR)
+		_set_status("Error (%s): %s" % [_format_duration_ms(_last_turn_worked_ms), error_message.left(100)], COL_ERR)
 		_persist_chat()
 		return
 	if _active_stream_label != null and str(_active_assistant_entry.get("text", "")).is_empty():
 		_display_entries.erase(_active_assistant_entry)
 		_rebuild_feed()
 	_active_stream_label = null
+	_active_role_label = null
 	_active_thinking_label = null
 	_active_thinking_toggle = null
 	_set_busy(false)
 	var prefix := "HTTP %d — " % status_code if status_code > 0 and not error_message.begins_with("HTTP ") else ""
 	_append_notice_card(prefix + error_message, COL_ERR)
-	_set_status("Error: %s" % error_message.left(120), COL_ERR)
+	_set_status("Error (%s): %s" % [_format_duration_ms(_last_turn_worked_ms), error_message.left(100)], COL_ERR)
 	_persist_chat()
 
 
@@ -1907,7 +2012,13 @@ func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 	v.add_child(top_h)
 
 	var role_lbl := Label.new()
-	role_lbl.text = "AI"
+	var card_worked_ms := int(entry.get("worked_ms", 0))
+	if is_live and _running_loop:
+		role_lbl.text = "AI • %s" % _format_duration_ms(_get_current_turn_elapsed_ms())
+	elif card_worked_ms >= 1000:
+		role_lbl.text = "AI • %s" % _format_duration_ms(card_worked_ms)
+	else:
+		role_lbl.text = "AI"
 	role_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	role_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	role_lbl.add_theme_font_size_override("font_size", 11)
@@ -1966,6 +2077,7 @@ func _append_assistant_card(entry: Dictionary, is_live: bool) -> void:
 
 	if is_live:
 		_active_stream_label = body_lbl
+		_active_role_label = role_lbl
 		_active_thinking_label = think_lbl
 		_active_thinking_toggle = think_btn
 
@@ -2605,21 +2717,30 @@ func _open_chats_modal() -> void:
 		body.add_child(row)
 
 		var open_btn := Button.new()
-		open_btn.text = "%s (%d)%s" % [
+		var ch_ms := int(ch.get("total_worked_ms", 0))
+		var ch_time := (" • %s" % _format_duration_ms(ch_ms)) if ch_ms >= 1000 else ""
+		open_btn.text = "%s (%d)%s%s" % [
 			str(ch["title"]),
 			int(ch["count"]),
+			ch_time,
 			" • active" if str(ch["id"]) == _chat_id else "",
 		]
 		open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		open_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		var cid := str(ch["id"])
 		open_btn.pressed.connect(func() -> void:
+			if _running_loop:
+				_on_stop_pressed()
 			var loaded := MCPAIStoreRef.load_chat(cid)
 			if not loaded.is_empty():
 				_chat_id = cid
 				_chat_title = str(loaded.get("title", "Chat"))
 				_display_entries = (loaded.get("display_entries", []) as Array).duplicate(true)
 				_api_messages = (loaded.get("api_messages", []) as Array).duplicate(true)
+				_total_worked_ms = maxi(0, int(loaded.get("total_worked_ms", 0)))
+				_last_turn_worked_ms = 0
+				_turn_started_ms = 0
+				_refresh_timer_label()
 				_settings["active_chat_id"] = _chat_id
 				MCPAIStoreRef.save_settings(_settings)
 				_rebuild_feed()
@@ -3019,7 +3140,11 @@ func _refresh_attachments_strip() -> void:
 		pchip.add_child(prow)
 
 		var view_btn := Button.new()
-		view_btn.text = "Pasted text (%d chars, %d lines)" % [bchars, blines]
+		var chip_snippet := _preview_snippet(btxt, 26)
+		if chip_snippet.is_empty():
+			view_btn.text = "Pasted text (%d chars, %d lines)" % [bchars, blines]
+		else:
+			view_btn.text = "Pasted (%dc, %dl): %s" % [bchars, blines, chip_snippet]
 		view_btn.flat = true
 		view_btn.add_theme_font_size_override("font_size", 11)
 		view_btn.add_theme_color_override("font_color", COL_TEXT)
@@ -3174,13 +3299,52 @@ func _open_thinking_modal() -> void:
 		body.add_child(btn)
 
 
+func _has_control_bytes(text: String) -> bool:
+	var bytes := text.to_utf8_buffer()
+	for b in bytes:
+		if (b < 32 and b != 9 and b != 10) or b == 127:
+			return true
+	return false
+
+
+func _has_invisible_formatting_chars(text: String) -> bool:
+	for inv in ["\ufeff", "\u200b", "\u200c", "\u200d", "\u2060", "\ufffc", "\u00a0"]:
+		if text.contains(inv):
+			return true
+	return false
+
+
+func _preview_snippet(text: String, max_len: int = 32) -> String:
+	var one_line := text.replace("\n", " ").replace("\t", " ").strip_edges()
+	while one_line.contains("  "):
+		one_line = one_line.replace("  ", " ")
+	if one_line.length() <= max_len:
+		return one_line
+	return one_line.left(max_len).strip_edges() + "..."
+
+
 func _sanitize_prompt_text(raw: String) -> String:
+	if raw.is_empty():
+		return ""
 	var clean := raw.replace("\r\n", "\n").replace("\r", "\n")
+	# Strip invisible formatting/object-replacement chars injected by browsers or Android Spannables.
+	for inv in ["\ufeff", "\u200b", "\u200c", "\u200d", "\u2060", "\ufffc"]:
+		if clean.contains(inv):
+			clean = clean.replace(inv, "")
+	if clean.contains("\u00a0"):
+		clean = clean.replace("\u00a0", " ")
+	# Drop non-printable ASCII control bytes (keep tab=9, newline=10) via PackedByteArray.
+	# Never call char(0) — Godot 4.8 rejects char(0) at parse time.
 	var bytes := clean.to_utf8_buffer()
-	if bytes.has(0):
+	var needs_filter := false
+	for b in bytes:
+		if (b < 32 and b != 9 and b != 10) or b == 127:
+			needs_filter = true
+			break
+	if needs_filter:
 		var filtered := PackedByteArray()
 		for b in bytes:
-			if b != 0:
+			if (b >= 32 and b != 127) or b == 9 or b == 10:
 				filtered.append(b)
 		clean = filtered.get_string_from_utf8()
 	return clean
@@ -3200,11 +3364,17 @@ func _update_input_wrap_mode(text: String) -> void:
 		_input_edit.wrap_mode = target_mode
 
 
-func _set_input_text_safe(text: String) -> void:
+func _set_input_text_safe(text: String, drop_focus: bool = false) -> void:
 	if _input_edit == null:
 		return
 	var clean := _sanitize_prompt_text(text)
 	_updating_input_programmatically = true
+	if drop_focus:
+		if _input_edit.has_ime_text():
+			_input_edit.cancel_ime()
+		if _input_edit.has_focus():
+			_input_edit.release_focus()
+		_input_edit.clear()
 	_update_input_wrap_mode(clean)
 	_input_edit.text = clean
 	_last_input_text_len = clean.length()
@@ -3224,28 +3394,36 @@ func _add_pasted_block(raw_text: String) -> void:
 
 
 func _on_paste_prompt_pressed() -> void:
-	var clip := _sanitize_prompt_text(DisplayServer.clipboard_get())
+	var raw_clip := DisplayServer.clipboard_get()
+	var clip := _sanitize_prompt_text(raw_clip)
 	if clip.strip_edges().is_empty():
 		_set_status("Clipboard is empty.", COL_WARN)
 		return
-	if clip.length() > PASTE_CHIP_AUTO_FOLD_CHARS:
+	var bad_utf8 := clip.count("\ufffd")
+	var snippet := _preview_snippet(clip, 34)
+	if clip.length() >= PASTE_CHIP_AUTO_FOLD_CHARS or clip.count("\n") >= (PASTE_CHIP_AUTO_FOLD_LINES - 1) or bad_utf8 >= 3:
 		_add_pasted_block(clip)
-		_set_status("Pasted %d chars safely as a chip — add any note and tap Send." % clip.length(), COL_OK)
+		if bad_utf8 >= 3:
+			_set_status("Clipboard had %d unreadable chars — tap the chip to inspect." % bad_utf8, COL_WARN)
+		else:
+			_set_status("Pasted %d chars safely: \"%s\" — tap chip to preview or Send." % [clip.length(), snippet], COL_OK)
 		return
 	if _input_edit == null:
 		return
-	var cur := _input_edit.text
+	var cur := _sanitize_prompt_text(_input_edit.text)
 	var joined := (cur + clip) if cur.is_empty() or cur.ends_with("\n") or cur.ends_with(" ") else (cur + "\n" + clip)
-	if joined.length() > INPUT_AUTO_FOLD_CHARS:
+	if joined.length() >= PASTE_CHIP_AUTO_FOLD_CHARS or joined.count("\n") >= (PASTE_CHIP_AUTO_FOLD_LINES - 1):
 		_add_pasted_block(joined)
-		_set_input_text_safe("")
-		_set_status("Combined long prompt (%d chars) folded into a chip." % joined.length(), COL_OK)
+		_set_input_text_safe("", true)
+		_set_status("Combined prompt (%d chars) folded into chip: \"%s\"" % [joined.length(), _preview_snippet(joined, 34)], COL_OK)
 		return
-	_set_input_text_safe(joined)
-	_input_edit.set_caret_line(maxi(0, _input_edit.get_line_count() - 1))
-	_input_edit.set_caret_column(_input_edit.get_line(maxi(0, _input_edit.get_line_count() - 1)).length())
-	_input_edit.grab_focus()
-	_set_status("Pasted %d chars." % clip.length(), COL_OK)
+	_set_input_text_safe(joined, true)
+	var last_line := maxi(0, _input_edit.get_line_count() - 1)
+	_input_edit.set_caret_line(last_line)
+	_input_edit.set_caret_column(_input_edit.get_line(last_line).length())
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		_input_edit.grab_focus()
+	_set_status("Pasted %d chars: \"%s\"" % [clip.length(), snippet], COL_OK)
 
 
 func _open_pasted_preview_modal(idx: int) -> void:
@@ -3255,24 +3433,48 @@ func _open_pasted_preview_modal(idx: int) -> void:
 	var full_txt := str(blk.get("text", ""))
 	var body := _open_modal("Pasted Prompt (%d chars)" % full_txt.length())
 	var note := Label.new()
-	note.text = "Stored safely outside the main input box so Android won't freeze. Full text is sent verbatim when you tap Send."
+	note.text = "Stored safely outside the main input box so Android keyboards can't scramble or freeze it. Full text is sent verbatim when you tap Send."
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_font_size_override("font_size", 11)
 	note.add_theme_color_override("font_color", COL_MUTED)
 	body.add_child(note)
 
-	var preview := TextEdit.new()
-	preview.custom_minimum_size = Vector2(0, 260)
-	preview.editable = false
-	preview.wrap_mode = TextEdit.LINE_WRAPPING_NONE
-	preview.scroll_smooth = true
+	var preview_panel := PanelContainer.new()
+	preview_panel.custom_minimum_size = Vector2(0, 240)
+	preview_panel.add_theme_stylebox_override("panel", _style_box(COL_SURFACE, COL_BORDER, 8, 10, 10, 1))
+	body.add_child(preview_panel)
+
+	var preview_scroll := ScrollContainer.new()
+	preview_scroll.custom_minimum_size = Vector2(0, 220)
+	preview_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	preview_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	preview_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	preview_panel.add_child(preview_scroll)
+
+	var preview_lbl := Label.new()
 	var show_limit := 16000
-	preview.text = (full_txt.left(show_limit) + "\n\n... [preview capped; all %d chars will still be sent]" % full_txt.length()) if full_txt.length() > show_limit else full_txt
-	preview.add_theme_stylebox_override("normal", _style_box(COL_SURFACE, COL_BORDER, 8, 8, 8, 1))
-	preview.add_theme_color_override("font_color", COL_TEXT)
-	body.add_child(preview)
+	preview_lbl.text = (full_txt.left(show_limit) + "\n\n... [preview capped; all %d chars will still be sent]" % full_txt.length()) if full_txt.length() > show_limit else full_txt
+	preview_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	preview_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	preview_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview_lbl.add_theme_font_size_override("font_size", 12)
+	preview_lbl.add_theme_color_override("font_color", COL_TEXT)
+	preview_scroll.add_child(preview_lbl)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	body.add_child(actions)
+
+	var copy_btn := _make_chip_button("Copy Clean", COL_SURFACE_ALT)
+	copy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	copy_btn.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(full_txt)
+		_set_status("Copied clean text (%d chars) to clipboard." % full_txt.length(), COL_OK)
+	)
+	actions.add_child(copy_btn)
 
 	var rm_btn := _make_chip_button("Remove Pasted Text", Color(0.28, 0.14, 0.15))
+	rm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rm_btn.add_theme_color_override("font_color", COL_ERR.lightened(0.25))
 	rm_btn.pressed.connect(func() -> void:
 		if idx >= 0 and idx < _pending_pasted_blocks.size():
@@ -3280,7 +3482,7 @@ func _open_pasted_preview_modal(idx: int) -> void:
 			_refresh_attachments_strip()
 		_close_modal()
 	)
-	body.add_child(rm_btn)
+	actions.add_child(rm_btn)
 
 
 # --- @file Mentions ---
@@ -3292,19 +3494,26 @@ func _on_input_text_changed() -> void:
 	var cur_len := cur.length()
 	var delta := cur_len - _last_input_text_len
 
-	# Strip carriage returns and null bytes (without char(0), which Godot 4.8 rejects at parse time).
-	if cur.contains("\r") or (cur_len <= INPUT_AUTO_FOLD_CHARS and cur.to_utf8_buffer().has(0)):
+	# Fold medium/large direct pastes immediately out of TextEdit to avoid Android
+	# keyboard event-pool scrambling ("rubbish text") and TextServer ANRs/freezes.
+	if delta >= INPUT_LARGE_INSERT_DELTA or cur_len > INPUT_AUTO_FOLD_CHARS:
+		var clean_fold := _sanitize_prompt_text(cur)
+		_add_pasted_block(clean_fold)
+		_set_input_text_safe("", true)
+		_set_status("Direct paste (%d chars) folded into chip: \"%s\" — tip: use Paste button for cleanest copy." % [clean_fold.length(), _preview_snippet(clean_fold, 28)], COL_OK)
+		return
+
+	# Never mutate _input_edit.text while Android IME has an active composing range
+	# (otherwise Gboard/Samsung Keyboard replays stale text and scrambles words).
+	if _input_edit.has_ime_text():
+		return
+
+	# Strip carriage returns, invisible formatting chars, and control bytes (never char(0)).
+	if cur.contains("\r") or _has_invisible_formatting_chars(cur) or _has_control_bytes(cur):
 		var clean := _sanitize_prompt_text(cur)
-		_set_input_text_safe(clean)
+		_set_input_text_safe(clean, true)
 		cur = clean
 		cur_len = clean.length()
-
-	# Fold very large direct pastes out of TextEdit to avoid Android TextServer ANRs/freezes.
-	if cur_len > INPUT_AUTO_FOLD_CHARS and delta > INPUT_LARGE_INSERT_DELTA:
-		_add_pasted_block(cur)
-		_set_input_text_safe("")
-		_set_status("Long paste (%d chars) folded into a chip to keep Android smooth." % cur_len, COL_OK)
-		return
 
 	_update_input_wrap_mode(cur)
 
@@ -3468,8 +3677,7 @@ func _on_fix_error_chip_pressed() -> void:
 		_append_notice_card("Error scan finished: no parse or project errors detected.", COL_OK)
 		return
 
-	_input_edit.text = "Please inspect and fix these Godot errors:\n\n" + "\n\n".join(findings)
-	_last_input_text_len = _input_edit.text.length()
+	_set_input_text_safe("Please inspect and fix these Godot errors:\n\n" + "\n\n".join(findings), true)
 	_on_send_pressed()
 
 

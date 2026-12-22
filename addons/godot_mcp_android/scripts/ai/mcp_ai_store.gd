@@ -227,7 +227,7 @@ static func new_chat_id() -> String:
 	return "chat_%d_%d" % [int(Time.get_unix_time_from_system()), Time.get_ticks_msec() % 10000]
 
 
-static func save_chat(chat_id: String, title: String, display_entries: Array, api_messages: Array) -> Error:
+static func save_chat(chat_id: String, title: String, display_entries: Array, api_messages: Array, total_worked_ms: int = 0) -> Error:
 	ensure_dirs()
 	# Strip in-memory image bytes/textures before writing JSON so ZERO images are cached on disk.
 	var clean_display := _strip_images_for_disk(display_entries)
@@ -236,6 +236,7 @@ static func save_chat(chat_id: String, title: String, display_entries: Array, ap
 		"id": chat_id,
 		"title": title,
 		"updated_at": int(Time.get_unix_time_from_system()),
+		"total_worked_ms": maxi(0, total_worked_ms),
 		"display_entries": clean_display,
 		"api_messages": clean_api,
 	}
@@ -319,6 +320,7 @@ static func list_chats() -> Array[Dictionary]:
 						"id": str(d.get("id", fname.get_basename())),
 						"title": str(d.get("title", "Untitled chat")),
 						"updated_at": int(d.get("updated_at", 0)),
+						"total_worked_ms": maxi(0, int(d.get("total_worked_ms", 0))),
 						"count": (d.get("display_entries", []) as Array).size(),
 					})
 		fname = dir.get_next()

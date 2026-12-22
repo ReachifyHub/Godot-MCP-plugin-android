@@ -140,6 +140,79 @@ static func _is_unsupported_reasoning_error(error_text: String) -> bool:
 	)
 
 
+static func _is_missing_thought_signature_error(error_text: String) -> bool:
+	var low := error_text.to_lower()
+	return low.contains("thought_signature") or low.contains("thoughtsignature")
+
+
+static func _inject_missing_thought_signatures(payload: Dictionary) -> int:
+	var msgs_var: Variant = payload.get("messages", null)
+	if typeof(msgs_var) != TYPE_ARRAY:
+		return 0
+	var fixed := 0
+	var msgs: Array = msgs_var
+	for i in range(msgs.size()):
+		var mv: Variant = msgs[i]
+		if typeof(mv) != TYPE_DICTIONARY:
+			continue
+		var m: Dictionary = mv
+		if str(m.get("role", "")) != "assistant":
+			continue
+		var tcs_var: Variant = m.get("tool_calls", null)
+		if typeof(tcs_var) != TYPE_ARRAY:
+			continue
+		var tcs: Array = tcs_var
+		if tcs.is_empty():
+			continue
+		var turn_has_sig := false
+		for tc_v in tcs:
+			if typeof(tc_v) != TYPE_DICTIONARY:
+				continue
+			var tc_d: Dictionary = tc_v
+			var ec_v: Variant = tc_d.get("extra_content", null)
+			if typeof(ec_v) == TYPE_DICTIONARY:
+				var g_v: Variant = (ec_v as Dictionary).get("google", null)
+				if typeof(g_v) == TYPE_DICTIONARY and not str((g_v as Dictionary).get("thought_signature", "")).is_empty():
+					turn_has_sig = true
+					break
+			if not str(tc_d.get("thought_signature", "")).is_empty():
+				turn_has_sig = true
+				break
+		if not turn_has_sig and typeof(tcs[0]) == TYPE_DICTIONARY:
+			var first_tc: Dictionary = (tcs[0] as Dictionary).duplicate(true)
+			var ec: Dictionary = {}
+			if typeof(first_tc.get("extra_content", null)) == TYPE_DICTIONARY:
+				ec = (first_tc["extra_content"] as Dictionary).duplicate(true)
+			var google_d: Dictionary = {}
+			if typeof(ec.get("google", null)) == TYPE_DICTIONARY:
+				google_d = (ec["google"] as Dictionary).duplicate(true)
+			google_d["thought_signature"] = "skip_thought_signature_validator"
+			ec["google"] = google_d
+			first_tc["extra_content"] = ec
+			tcs[0] = first_tc
+			fixed += 1
+	return fixed
+
+
+static func _merge_dict_deep(dst: Dictionary, src: Dictionary) -> Dictionary:
+	var out: Dictionary = dst.duplicate(true)
+	for k in src.keys():
+		var sv: Variant = src[k]
+		if typeof(sv) == TYPE_DICTIONARY and out.has(k) and typeof(out[k]) == TYPE_DICTIONARY:
+			out[k] = _merge_dict_deep(out[k] as Dictionary, sv as Dictionary)
+		elif typeof(sv) == TYPE_DICTIONARY:
+			out[k] = (sv as Dictionary).duplicate(true)
+		elif typeof(sv) == TYPE_ARRAY:
+			out[k] = (sv as Array).duplicate(true)
+		elif typeof(sv) == TYPE_STRING and (sv as String).is_empty() and out.has(k) and typeof(out[k]) == TYPE_STRING and not (out[k] as String).is_empty():
+			continue
+		elif sv == null and out.has(k):
+			continue
+		else:
+			out[k] = sv
+	return out
+
+
 func fetch_models(base_url: String, api_key: String) -> void:
 	if _active:
 		cancel()
@@ -173,7 +246,7 @@ func _launch_worker(
 
 	var headers := PackedStringArray()
 	# Godot 4 HTTPClient adds the Host header automatically; duplicating it breaks strict proxies/CDNs.
-	headers.append("User-Agent: Godot-MCP-Android/0.6.2")
+	headers.append("User-Agent: Godot-MCP-Android/0.6.5")
 	headers.append("Accept: %s" % ("text/event-stream, application/json" if accept_sse else "application/json"))
 	headers.append("Accept-Encoding: identity")
 	headers.append("Connection: close")
@@ -310,6 +383,7 @@ func _worker_entry(job: Dictionary) -> void:
 	var payload: Dictionary = job["payload"]
 	var has_reasoning := bool(job.get("has_reasoning_param", false))
 	var stripped_reasoning := false
+	var injected_signatures := false
 
 	var body_bytes := PackedByteArray()
 	if method == HTTPClient.METHOD_POST:
@@ -318,20 +392,11 @@ func _worker_entry(job: Dictionary) -> void:
 
 	var last_error := ""
 	var last_code := 0
-	for attempt in range(MAX_CONNECT_RETRIES + 2):
+	var connect_retries := 0
+	for _attempt in range(MAX_CONNECT_RETRIES + 3):
 		if _is_cancelled(req_id):
 			_clear_cancel_flag(req_id)
 			return
-		if attempt > 0 and not stripped_reasoning:
-			if attempt > MAX_CONNECT_RETRIES:
-				break
-			_push_event(req_id, {"type": "status", "text": "Connection dropped — retrying %s..." % host})
-			var wait_until := Time.get_ticks_msec() + RETRY_DELAY_MS
-			while Time.get_ticks_msec() < wait_until:
-				if _is_cancelled(req_id):
-					_clear_cancel_flag(req_id)
-					return
-				OS.delay_msec(25)
 
 		var outcome := _execute_single_attempt(
 			req_id, mode, host, port, path, use_tls, method, headers, body_bytes, body_kb, use_stream
@@ -351,8 +416,26 @@ func _worker_entry(job: Dictionary) -> void:
 			body_kb = float(body_bytes.size()) / 1024.0
 			_push_event(req_id, {"type": "status", "text": "Model rejected thinking level — retrying without it..."})
 			continue
-		if not bool(outcome.get("retryable", false)):
+		# If Gemini rejects an older/migrated tool_call turn missing thought_signature, retry once
+		# with Google's official sentinel (new turns always preserve real signatures verbatim).
+		if not injected_signatures and last_code == 400 and _is_missing_thought_signature_error(last_error):
+			var patched := _inject_missing_thought_signatures(payload)
+			if patched > 0:
+				injected_signatures = true
+				body_bytes = JSON.stringify(payload).to_utf8_buffer()
+				body_kb = float(body_bytes.size()) / 1024.0
+				_push_event(req_id, {"type": "status", "text": "Older tool turn missing thought_signature — retrying with Gemini compatibility..."})
+				continue
+		if not bool(outcome.get("retryable", false)) or connect_retries >= MAX_CONNECT_RETRIES:
 			break
+		connect_retries += 1
+		_push_event(req_id, {"type": "status", "text": "Connection dropped — retrying %s..." % host})
+		var wait_until := Time.get_ticks_msec() + RETRY_DELAY_MS
+		while Time.get_ticks_msec() < wait_until:
+			if _is_cancelled(req_id):
+				_clear_cancel_flag(req_id)
+				return
+			OS.delay_msec(25)
 
 	if not _is_cancelled(req_id):
 		_push_event(req_id, {"type": "error", "message": last_error, "code": last_code})
@@ -547,6 +630,9 @@ func _execute_single_attempt(
 		var err_json: Variant = JSON.parse_string(body_text)
 		if typeof(err_json) == TYPE_DICTIONARY:
 			err_msg = _extract_error_message(err_json as Dictionary, response_code)
+		elif typeof(err_json) == TYPE_ARRAY and not (err_json as Array).is_empty() and typeof((err_json as Array)[0]) == TYPE_DICTIONARY:
+			# Gemini OpenAI-compat API wraps HTTP 4xx/5xx errors in a JSON array: [{"error": {...}}]
+			err_msg = _extract_error_message((err_json as Array)[0] as Dictionary, response_code)
 		elif not body_text.strip_edges().is_empty():
 			err_msg += ": " + body_text.strip_edges().left(300)
 		return {"ok": false, "retryable": false, "code": response_code, "error": err_msg}
@@ -757,6 +843,15 @@ static func _merge_tool_call_deltas(tc_map: Dictionary, tc_array: Array) -> void
 			elif typeof(fn_args) == TYPE_DICTIONARY:
 				fn_entry["arguments"] = JSON.stringify(fn_args)
 			entry["function"] = fn_entry
+		# Preserve provider-specific extension metadata verbatim (critical for Gemini
+		# extra_content.google.thought_signature on multi-turn tool/function calls).
+		var extra_var: Variant = tc.get("extra_content", null)
+		if typeof(extra_var) == TYPE_DICTIONARY:
+			var existing_extra: Dictionary = entry["extra_content"] if typeof(entry.get("extra_content", null)) == TYPE_DICTIONARY else {}
+			entry["extra_content"] = _merge_dict_deep(existing_extra, extra_var as Dictionary)
+		var sig_var: Variant = tc.get("thought_signature", null)
+		if typeof(sig_var) == TYPE_STRING and not (sig_var as String).is_empty():
+			entry["thought_signature"] = sig_var
 		tc_map[idx] = entry
 
 
@@ -775,7 +870,11 @@ func _push_chat_complete(req_id: int, state: Dictionary) -> void:
 		if raw_name.strip_edges().is_empty():
 			continue
 		var raw_args := str(fn_d.get("arguments", "{}"))
-		var cleaned := _sanitize_tool_call(base_id, raw_name, raw_args)
+		var extra_content: Dictionary = {}
+		if typeof(tc.get("extra_content", null)) == TYPE_DICTIONARY:
+			extra_content = (tc["extra_content"] as Dictionary).duplicate(true)
+		var thought_sig := str(tc.get("thought_signature", ""))
+		var cleaned := _sanitize_tool_call(base_id, raw_name, raw_args, extra_content, thought_sig)
 		for c_tc in cleaned:
 			tool_calls.append(c_tc)
 
@@ -790,15 +889,26 @@ func _push_chat_complete(req_id: int, state: Dictionary) -> void:
 	_push_event(req_id, {"type": "done", "message": result, "usage": usage_copy})
 
 
-static func _sanitize_tool_call(base_id: String, raw_name: String, raw_args: String) -> Array:
+static func _sanitize_tool_call(
+	base_id: String,
+	raw_name: String,
+	raw_args: String,
+	extra_content: Dictionary = {},
+	thought_sig: String = "",
+) -> Array:
 	var trimmed := raw_name.strip_edges()
 	# Normal clean tool name (fast path)
 	if _is_clean_tool_name(trimmed):
-		return [{
+		var clean_tc: Dictionary = {
 			"id": base_id,
 			"type": "function",
 			"function": {"name": trimmed, "arguments": raw_args},
-		}]
+		}
+		if not extra_content.is_empty():
+			clean_tc["extra_content"] = extra_content.duplicate(true)
+		if not thought_sig.is_empty():
+			clean_tc["thought_signature"] = thought_sig
+		return [clean_tc]
 
 	# Some OpenAI-compatible proxies (e.g. Qwen/DeepSeek via NanoGPT) leak DSML/XML
 	# tags directly into function.name, such as:
@@ -819,11 +929,16 @@ static func _sanitize_tool_call(base_id: String, raw_name: String, raw_args: Str
 		var safe_args := raw_args.strip_edges()
 		if safe_args.is_empty() or not safe_args.begins_with("{"):
 			safe_args = "{}"
-		out.append({
+		var first_tc: Dictionary = {
 			"id": base_id,
 			"type": "function",
 			"function": {"name": first_name, "arguments": safe_args},
-		})
+		}
+		if not extra_content.is_empty():
+			first_tc["extra_content"] = extra_content.duplicate(true)
+		if not thought_sig.is_empty():
+			first_tc["thought_signature"] = thought_sig
+		out.append(first_tc)
 
 	# Recover any additional `invoke name="..."` calls appended in the corrupted name.
 	var re := RegEx.new()

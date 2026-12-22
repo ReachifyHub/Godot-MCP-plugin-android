@@ -86,14 +86,27 @@
     - Hardened `_build_tree()` in `resources_tools.gd` with the same hidden/cache skip list, `include_navigational = false`, and `globalize_path()` fallback.
 29. **Fixed Godot 4.8 `char(0)` Parse Error (v0.6.2)**:
     - Replaced all `char(0)` calls in `mcp_ai_chat_panel.gd` (`_sanitize_prompt_text` and `_on_input_text_changed`) with `PackedByteArray` zero-byte filtering (`to_utf8_buffer().has(0)`), fixing the parse error reported by Godot 4.8 on Android.
+30. **Android Clipboard Paste & IME Garbling Fix (v0.6.3)**:
+    - Expanded `_sanitize_prompt_text()` to strip ASCII control bytes (`< 32` except `\t`/`\n`, plus `127`) and invisible formatting/Spannable characters (`\ufeff`, `\u200b`–`\u200d`, `\u2060`, `\ufffc`) and normalize NBSP (`\u00a0` → `" "`) without using `char(0)`.
+    - Lowered Android-safe chip auto-fold thresholds (`Paste`: `400` chars or `4` lines; direct paste: `350` insert delta or `1200` total chars), disabled `scroll_smooth` on `_input_edit`, cleared IME/focus via `cancel_ime()` + `release_focus()` + `clear()` before programmatic replacements, avoided mutating `_input_edit.text` while `has_ime_text()` is true, and avoided auto-refocusing the Android virtual keyboard right after tapping **`Paste`**.
+    - Added readable snippet previews on pasted chips & status messages, warned when clipboard contains repeated `\ufffd` replacement characters, and upgraded `_open_pasted_preview_modal()` to a `ScrollContainer` + wrapped `Label` with a **Copy Clean** button.
+31. **Gemini API `thought_signature` Preservation for Multi-Turn Tool Calls (v0.6.4)**:
+    - Fixed `mcp_openai_client.gd` dropping `extra_content.google.thought_signature` (and top-level `thought_signature`) during SSE tool-call delta merging (`_merge_tool_call_deltas`) and tool-call assembly (`_push_chat_complete` / `_sanitize_tool_call`).
+    - Added deep-merging that ignores trailing empty strings/nulls so real signatures are echoed back verbatim on every subsequent turn (both streaming and non-streaming).
+    - Unwrapped Gemini's JSON-array HTTP error responses (`[{"error": {...}}]`) for cleaner error display.
+    - Added a one-time fallback retry using Google's official `skip_thought_signature_validator` sentinel only when Gemini returns HTTP 400 for an older/migrated chat whose saved tool turn lacks a signature.
+32. **Agent Work Timer & Total Chat Time Tracking (v0.6.5)**:
+    - Added a live elapsed work timer (`Working Xs • Total Ym Zs`) in the AI Chat status strip that ticks cleanly every 250ms while the agent runs, plus live elapsed time on the streaming AI message card header (`AI • Xs`).
+    - Displays per-run worked duration on **Done**, **Stopped**, **Paused**, **Error** notices and saves `worked_ms` on finished assistant cards.
+    - Persists `total_worked_ms` per chat in `mcp_ai_store.gd` (`save_chat` / `list_chats`) so total agent work time survives reloads and appears in the **Saved Chats** list.
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.2)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.5)
 
 Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.2"`.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.5"`.
 4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
