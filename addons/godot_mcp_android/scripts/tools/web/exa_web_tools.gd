@@ -1,4 +1,5 @@
 @tool
+class_name MCPExaWebTools
 extends RefCounted
 ## Pure-GDScript Exa API web search & page fetch tools (category: "web").
 ## Uses the user's own Exa API key stored locally in user://godot_mcp_ai/settings.json
@@ -16,7 +17,7 @@ const POLL_SLEEP_MSEC := 10
 
 
 static func create_tools(editor_interface: EditorInterface) -> Array[MCPTool]:
-	var handler := _WebToolHandler.new()
+	var pack := MCPExaWebTools.new()
 	var tools: Array[MCPTool] = [
 		MCPGenericToolRef.new(
 			editor_interface,
@@ -36,7 +37,7 @@ static func create_tools(editor_interface: EditorInterface) -> Array[MCPTool]:
 				"required": ["query"],
 				"additionalProperties": false,
 			},
-			Callable(handler, "web_search"),
+			pack._web_search,
 			"web",
 		),
 		MCPGenericToolRef.new(
@@ -54,7 +55,7 @@ static func create_tools(editor_interface: EditorInterface) -> Array[MCPTool]:
 				},
 				"additionalProperties": false,
 			},
-			Callable(handler, "web_fetch"),
+			pack._web_fetch,
 			"web",
 		),
 	]
@@ -362,13 +363,11 @@ static func _post_exa_json(path: String, payload: Dictionary, api_key: String) -
 	return {"ok": true, "data": parsed as Dictionary}
 
 
-class _WebToolHandler:
-	extends RefCounted
+func _web_search(arguments: Dictionary) -> Dictionary:
+	var api_key: String = str(MCPAIStoreRef.load_settings().get("exa_api_key", ""))
+	return execute_tool_with_key("web_search", arguments, api_key)
 
-	func web_search(arguments: Dictionary) -> Dictionary:
-		var api_key: String = str(MCPAIStoreRef.load_settings().get("exa_api_key", ""))
-		return execute_tool_with_key("web_search", arguments, api_key)
 
-	func web_fetch(arguments: Dictionary) -> Dictionary:
-		var api_key: String = str(MCPAIStoreRef.load_settings().get("exa_api_key", ""))
-		return execute_tool_with_key("web_fetch", arguments, api_key)
+func _web_fetch(arguments: Dictionary) -> Dictionary:
+	var api_key: String = str(MCPAIStoreRef.load_settings().get("exa_api_key", ""))
+	return execute_tool_with_key("web_fetch", arguments, api_key)
