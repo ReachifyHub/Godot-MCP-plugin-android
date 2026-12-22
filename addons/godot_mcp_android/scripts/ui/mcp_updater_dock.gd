@@ -3,7 +3,7 @@ class_name MCPUpdaterDock
 extends VBoxContainer
 
 const PLUGIN_DIR := "addons/godot_mcp_android"
-const LATEST_RELEASE_URL := "https://api.github.com/repos/GeorgeMee/godot-mcp-android/releases/latest"
+const LATEST_RELEASE_URL := "https://api.github.com/repos/ReachifyHub/Godot-MCP-plugin-android/releases/latest"
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
 const SETTING_WS_PORT := "godot_mcp_android/ws_port"

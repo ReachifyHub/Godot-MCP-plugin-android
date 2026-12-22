@@ -25,7 +25,7 @@ const PROVIDER_PRESETS := [
 const TOOL_PRESETS := {
 	"smart_core": {
 		"label": "Smart Core (fast)",
-		"categories": ["core", "system", "scene", "scene_edit", "filesystem", "scripts", "diagnostics", "editor", "project"],
+		"categories": ["core", "system", "scene", "scene_edit", "filesystem", "scripts", "diagnostics", "editor", "project", "web"],
 	},
 	"scene_nodes": {
 		"label": "Scene & Nodes",
@@ -40,7 +40,7 @@ const TOOL_PRESETS := {
 		"categories": ["core", "runtime", "input", "input_map", "profiling", "debugger", "diagnostics"],
 	},
 	"all": {
-		"label": "All 161 Tools",
+		"label": "All 163 Tools",
 		"categories": ["*"],
 	},
 	"chat_only": {
@@ -81,6 +81,7 @@ static func default_settings() -> Dictionary:
 		"provider_label": "NanoGPT",
 		"base_url": "https://nano-gpt.com/api/v1",
 		"api_key": "",
+		"exa_api_key": "",
 		"model": "zai-org/GLM-4.5-Flash",
 		"temperature": 0.3,
 		"max_tokens": 4096,

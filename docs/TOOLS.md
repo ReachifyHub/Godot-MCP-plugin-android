@@ -1,6 +1,6 @@
-# Godot MCP Android — Complete Tool Catalog (v0.5.2)
+# Godot MCP Android — Complete Tool Catalog (v0.6.6)
 
-Total registered tools: **161** across **31** categories (**18** preserved original tools + **143** ported HybridIndie tools).
+Total registered tools: **163** across **32** categories (**18** preserved original tools + **143** ported HybridIndie tools + **2** Exa web tools).
 
 All tools are exposed over both transports:
 - **HTTP JSON-RPC**: `http://127.0.0.1:8765/` and `http://127.0.0.1:8765/rpc` (`GET /health` for liveness)
@@ -51,6 +51,7 @@ All tools are exposed over both transports:
 | `system` | 2 |
 | `theme_ui` | 5 |
 | `tilemap` | 6 |
+| `web` | 2 |
 
 ## Category: `analysis` (1)
 
@@ -367,3 +368,10 @@ All tools are exposed over both transports:
 | `tilemap_get_cell` | Ported | Direct Android | `node_path`, `coords` | — | Read cell data from a TileMapLayer node. |
 | `tilemap_get_used_cells` | Ported | Direct Android | `node_path` | — | Return used cell coordinates on a TileMapLayer. |
 | `tilemap_set_cell` | Ported | Direct Android | `node_path`, `coords`, `source_id`, `atlas_coords` | — | Set a cell on a TileMapLayer node. |
+
+## Category: `web` (2)
+
+| Tool | Origin | Mode | Required Args | Safety | Description |
+|---|---|---|---|---|---|
+| `web_fetch` | Added | Direct Android | `url` or `urls` | User Exa API Key | Fetch and extract clean readable text, highlights, or summaries from URLs via Exa `/contents`. |
+| `web_search` | Added | Direct Android | `query` | User Exa API Key | Search the live web via Exa `/search` and return titles, URLs, highlights, and optional text. |

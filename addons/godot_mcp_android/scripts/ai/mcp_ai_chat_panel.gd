@@ -3,7 +3,7 @@ class_name MCPAIChatPanel
 extends Control
 ## Full-screen mobile-first AI Chat workspace living in Godot's Main Screen tab
 ## ("AI Chat" alongside 2D / 3D / Script / AssetLib). Connects directly to ANY
-## OpenAI-compatible API with real SSE token streaming and calls all 161 MCP tools
+## OpenAI-compatible API with real SSE token streaming and calls all 163 MCP tools
 ## in-process through the shared MCPDispatcher (zero localhost socket overhead).
 
 const MCPAIStoreRef := preload("mcp_ai_store.gd")
@@ -11,6 +11,7 @@ const MCPOpenAIClientRef := preload("mcp_openai_client.gd")
 const MCPDispatcherRef := preload("../protocol/mcp_dispatcher.gd")
 const MCPToolRegistryRef := preload("../protocol/mcp_tool_registry.gd")
 const MCPUpdaterDockRef := preload("../ui/mcp_updater_dock.gd")
+const ExaWebToolsRef := preload("../tools/web/exa_web_tools.gd")
 
 const SETTING_BIND_HOST := "godot_mcp_android/bind_host"
 const SETTING_HTTP_PORT := "godot_mcp_android/http_port"
@@ -143,6 +144,7 @@ var _settings_models_opt: OptionButton = null
 var _settings_model_input: LineEdit = null
 var _settings_base_url_input: LineEdit = null
 var _settings_api_key_input: LineEdit = null
+var _settings_exa_key_input: LineEdit = null
 var _settings_temp_spin: SpinBox = null
 var _settings_max_tok_spin: SpinBox = null
 var _settings_max_steps_spin: SpinBox = null
@@ -1188,7 +1190,7 @@ static func _summarize_old_tool_result(tname: String, raw_content: String) -> St
 		var err_txt := str(d.get("error", "failed")).left(320)
 		return JSON.stringify({"ok": false, "tool": tname, "error": err_txt})
 	var facts: Array[String] = ["ok:true"]
-	for fk in ["path", "script_path", "scene_path", "count", "replacements", "valid", "match_mode", "files_searched"]:
+	for fk in ["path", "script_path", "scene_path", "query", "result_count", "count", "replacements", "valid", "match_mode", "files_searched"]:
 		if d.has(fk):
 			facts.append("%s:%s" % [fk, str(d[fk])])
 	return "[Older %s result compacted (%s, %d chars). Re-call if full body is needed.]" % [tname, ", ".join(facts), raw_content.length()]
@@ -1251,9 +1253,12 @@ func _build_system_prompt() -> String:
 				"Only your active preset tools are loaded to save tokens on mobile. If you need any tool or category below, call `request_tools` with `tools` (array of tool names and/or category names) and a brief `reason`. Once the user taps Approve, those tools become available immediately on your next step:",
 			]
 			for ck in cat_keys:
+				if str(ck) == "web" and not _has_exa_key():
+					continue
 				var names_arr: Array = locked_by_cat[ck]
 				lines.append("- %s: %s" % [str(ck), ", ".join(names_arr)])
-			parts.append("\n".join(lines))
+			if lines.size() > 2:
+				parts.append("\n".join(lines))
 
 	# Dynamic state LAST so it never invalidates prompt caching for the static prefix above.
 	var proj_name := str(ProjectSettings.get_setting("application/config/name", "Godot Project"))
@@ -1313,12 +1318,15 @@ func _get_active_openai_tools() -> Array:
 	var extra_names := _get_combined_extra_tools()
 	var seen_names: Dictionary = {}
 	var out: Array = []
+	var has_exa := _has_exa_key()
 	for d_var in defs:
 		if typeof(d_var) != TYPE_DICTIONARY:
 			continue
 		var d: Dictionary = d_var
 		var nm := str(d.get("name", ""))
 		if nm.is_empty() or seen_names.has(nm):
+			continue
+		if not has_exa and ExaWebToolsRef.is_web_tool(nm):
 			continue
 		seen_names[nm] = true
 		var schema: Dictionary = d.get("inputSchema", {"type": "object", "properties": {}})
@@ -1338,6 +1346,8 @@ func _get_active_openai_tools() -> Array:
 			var d: Dictionary = d_var
 			var nm := str(d.get("name", ""))
 			if nm.is_empty() or seen_names.has(nm):
+				continue
+			if not has_exa and ExaWebToolsRef.is_web_tool(nm):
 				continue
 			seen_names[nm] = true
 			var schema: Dictionary = d.get("inputSchema", {"type": "object", "properties": {}})
@@ -1378,6 +1388,78 @@ func _get_active_openai_tools() -> Array:
 				},
 			})
 	return out
+
+
+func _has_exa_key() -> bool:
+	return not str(_settings.get("exa_api_key", "")).strip_edges().is_empty()
+
+
+func _run_exa_on_thread_async(tool_name: String, args: Dictionary, api_key: String) -> Dictionary:
+	var box := {"done": false, "result": {}}
+	var mtx := Mutex.new()
+	var t := Thread.new()
+	var err := t.start(func() -> void:
+		var out := ExaWebToolsRef.execute_tool_with_key(tool_name, args.duplicate(true), api_key)
+		mtx.lock()
+		box["result"] = out
+		box["done"] = true
+		mtx.unlock()
+	)
+	if err != OK:
+		return {"ok": false, "error": "Failed to start web thread (%s)" % error_string(err)}
+	while true:
+		if _cancel_requested:
+			break
+		mtx.lock()
+		var finished := bool(box["done"])
+		mtx.unlock()
+		if finished:
+			break
+		await get_tree().process_frame
+	if _cancel_requested:
+		t.wait_to_finish()
+		return {"ok": false, "error": "cancelled"}
+	t.wait_to_finish()
+	mtx.lock()
+	var res: Dictionary = (box["result"] as Dictionary).duplicate(true)
+	mtx.unlock()
+	return res
+
+
+func _test_exa_key_async(api_key: String) -> void:
+	var clean := api_key.strip_edges()
+	if clean.is_empty():
+		_set_settings_status("Enter an Exa API key first.", COL_WARN)
+		return
+	_set_settings_status("Testing Exa API key...", COL_ACCENT)
+	var box := {"done": false, "result": {}}
+	var mtx := Mutex.new()
+	var t := Thread.new()
+	var err := t.start(func() -> void:
+		var out := ExaWebToolsRef.test_api_key(clean)
+		mtx.lock()
+		box["result"] = out
+		box["done"] = true
+		mtx.unlock()
+	)
+	if err != OK:
+		_set_settings_status("Exa test failed to start: %s" % error_string(err), COL_ERR)
+		return
+	while true:
+		mtx.lock()
+		var finished := bool(box["done"])
+		mtx.unlock()
+		if finished:
+			break
+		await get_tree().process_frame
+	t.wait_to_finish()
+	mtx.lock()
+	var res: Dictionary = (box["result"] as Dictionary).duplicate(true)
+	mtx.unlock()
+	if bool(res.get("ok", false)):
+		_set_settings_status(str(res.get("message", "Exa API key OK!")), COL_OK)
+	else:
+		_set_settings_status("Exa error: %s" % str(res.get("error", "failed")), COL_ERR)
 
 
 func _on_stream_status(text: String) -> void:
@@ -1683,6 +1765,8 @@ func _execute_tool_calls_async(tool_calls: Array) -> void:
 			_persist_chat()
 			_request_scroll_bottom()
 			continue
+		elif ExaWebToolsRef.is_web_tool(tool_name):
+			res_dict = await _run_exa_on_thread_async(tool_name, parsed_args, str(_settings.get("exa_api_key", "")))
 		else:
 			var pending_snap := _capture_undo_snapshot(tool_name, parsed_args)
 			res_dict = _dispatcher.call_tool_direct(tool_name, parsed_args)
@@ -2288,6 +2372,28 @@ func _open_settings_modal() -> void:
 	)
 	key_row.add_child(show_key_btn)
 
+	body.add_child(_field_label("Exa Web API Key (optional — enables web_search & web_fetch)"))
+	var exa_row := HBoxContainer.new()
+	exa_row.add_theme_constant_override("separation", 6)
+	body.add_child(exa_row)
+	_settings_exa_key_input = LineEdit.new()
+	_settings_exa_key_input.text = str(_settings.get("exa_api_key", ""))
+	_settings_exa_key_input.secret = true
+	_settings_exa_key_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_exa_key_input.placeholder_text = "Your Exa key (dashboard.exa.ai) — enables live web browsing"
+	exa_row.add_child(_settings_exa_key_input)
+	var show_exa_btn := _make_chip_button("Show", COL_SURFACE_ALT)
+	show_exa_btn.pressed.connect(func() -> void:
+		_settings_exa_key_input.secret = not _settings_exa_key_input.secret
+		show_exa_btn.text = "Show" if _settings_exa_key_input.secret else "Hide"
+	)
+	exa_row.add_child(show_exa_btn)
+	var test_exa_btn := _make_chip_button("Test Exa", COL_SURFACE_ALT)
+	test_exa_btn.pressed.connect(func() -> void:
+		_test_exa_key_async(_settings_exa_key_input.text)
+	)
+	exa_row.add_child(test_exa_btn)
+
 	body.add_child(_field_label("Model ID"))
 	var model_row := HBoxContainer.new()
 	model_row.add_theme_constant_override("separation", 6)
@@ -2462,6 +2568,8 @@ func _open_settings_modal() -> void:
 		_settings["provider_label"] = str(chosen_preset["label"])
 		_settings["base_url"] = _settings_base_url_input.text.strip_edges()
 		_settings["api_key"] = _settings_api_key_input.text.strip_edges()
+		if _settings_exa_key_input != null:
+			_settings["exa_api_key"] = _settings_exa_key_input.text.strip_edges()
 		_settings["model"] = _settings_model_input.text.strip_edges()
 		_settings["temperature"] = float(_settings_temp_spin.value)
 		_settings["max_tokens"] = int(_settings_max_tok_spin.value)

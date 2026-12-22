@@ -29,6 +29,7 @@ const ResourcesExtTools := preload("../tools/resources_ext/resources_tools.gd")
 const AnimationExtTools := preload("../tools/animation_ext/animation_tools.gd")
 const GameplayExtTools := preload("../tools/gameplay_ext/gameplay_tools.gd")
 const RuntimeExtTools := preload("../tools/runtime_ext/runtime_tools.gd")
+const ExaWebTools := preload("../tools/web/exa_web_tools.gd")
 
 var _tools: Dictionary = {}
 
@@ -66,6 +67,7 @@ func _init(
 	_register_many(AnimationExtTools.create_tools(editor_interface))
 	_register_many(GameplayExtTools.create_tools(editor_interface))
 	_register_many(RuntimeExtTools.create_tools(editor_interface, debugger, self))
+	_register_many(ExaWebTools.create_tools(editor_interface))
 
 
 func _register_many(tools: Array[MCPTool]) -> void:

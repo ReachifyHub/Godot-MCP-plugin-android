@@ -99,15 +99,19 @@
     - Added a live elapsed work timer (`Working Xs • Total Ym Zs`) in the AI Chat status strip that ticks cleanly every 250ms while the agent runs, plus live elapsed time on the streaming AI message card header (`AI • Xs`).
     - Displays per-run worked duration on **Done**, **Stopped**, **Paused**, **Error** notices and saves `worked_ms` on finished assistant cards.
     - Persists `total_worked_ms` per chat in `mcp_ai_store.gd` (`save_chat` / `list_chats`) so total agent work time survives reloads and appears in the **Saved Chats** list.
+33. **Exa Web Browser Tools & Manual Release Zip Workflow (v0.6.6)**:
+    - Added `addons/godot_mcp_android/scripts/tools/web/exa_web_tools.gd` registering `web_search` and `web_fetch` (category `web`, total tools `161` → `163` across `32` categories).
+    - Added user-provided **Exa Web API Key** setting (with **Show/Hide** and **Test Exa**) in AI Chat Settings, stored locally in `user://godot_mcp_ai/settings.json`; tools are automatically omitted when no Exa key is configured (0 extra tokens) and run on a background `Thread` inside AI Chat so Android UI never freezes.
+    - Added manual GitHub Actions workflow `.github/workflows/release.yml` (`workflow_dispatch`) to package `addons/godot_mcp_android/` into `godot_mcp_android-<tag>.zip`, upload it as an artifact, and publish/update the GitHub Release for Godot's in-editor updater.
 
-## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.5)
+## 3. On-Device Live Test Checklist (Godot 4.8.0 Android — RE-TEST AFTER v0.6.6)
 
-Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder and enabling the plugin:
+Run these steps on your Android device after replacing the entire `addons/godot_mcp_android/` folder (or installing the release zip via the in-editor updater) and enabling the plugin:
 
 1. **Plugin Load**: Enable plugin in Project Settings → verify 0 script parse errors in Output panel and both `8765` / `8766` listening messages appear.
 2. **HTTP Health**: `curl -s http://127.0.0.1:8765/health` → `{"ok":true,...}`.
-3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.5"`.
-4. **Tool Count & Filter**: `tools/list` returns `161` tools; `tools/list` with `{"category":"animation"}` returns `8` tools.
+3. **MCP Initialize**: `POST /rpc` with `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` → `serverInfo.version == "0.6.6"`.
+4. **Tool Count & Filter**: `tools/list` returns `163` tools; `tools/list` with `{"category":"web"}` returns `2` tools (`web_search`, `web_fetch`).
 5. **Original 18 Smoke Test**: Call `ping`, `get_project_info`, `list_files`, `get_scene_tree`, `scan_filesystem`.
 6. **Priority Ported Smoke Test**:
    - Scene/Node: `create_scene`, `compose_node`, `duplicate_node`, `connect_signal`, `undo`, `redo`, `delete_node` (verify rejected without `confirm: true`, accepted with `confirm: true`).
